@@ -7,3 +7,5 @@
 /.env
 /.env.*
 /*.patch
+*.bak
+*_bak*

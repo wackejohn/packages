@@ -131,9 +131,13 @@ proto_openvpn_setup() {
 
 	exec_params=
 
+	json_get_var dev dev
+	[ -z "$dev" ] && append exec_params "--dev tun0"
+
 	json_get_var dev_type dev_type
 	[ -z "$dev_type" ] && append exec_params "--dev-type tun"
 	json_get_var ovpnproto ovpnproto
+	[ -z "$ovpnproto" ] && ovpnproto=$(uci -q get network."$config".ovpnproto)
 	[ -n "$ovpnproto" ] && append exec_params "--proto $ovpnproto"
 
 	json_get_var config_file config
@@ -203,6 +207,7 @@ proto_openvpn_setup() {
 
 		append exec_params "--setenv INTERFACE $config"
 		append exec_params "--script-security 3"
+		[ -n "$UBUS_SESSION" ] && append exec_params "--setenv UBUS_SESSION '$UBUS_SESSION'"
 
 		json_get_vars up down route_up route_pre_down
 		json_get_vars tls_crypt_v2_verify mode learn_address client_connect
@@ -267,7 +272,21 @@ proto_openvpn_setup() {
 
 	eval "set -- $exec_params"
 	umask 077
-	printf "%b\n" "${exec_params//--/\\n}" > "$conf_file"
+	> "$conf_file"
+	is_first=1
+	for arg in "$@"; do
+		if [ "${arg#--}" != "$arg" ]; then
+			[ "$is_first" = 0 ] && printf "\n" >> "$conf_file"
+			printf "%s" "${arg#--}" >> "$conf_file"
+			is_first=0
+		else
+			case "$arg" in
+				*" "*|*"	"*) printf ' "%s"' "$arg" >> "$conf_file" ;;
+				*) printf ' %s' "$arg" >> "$conf_file" ;;
+			esac
+		fi
+	done
+	printf "\n" >> "$conf_file"
 	umask 022
 	proto_run_command "$config" openvpn --config "$conf_file"
 
@@ -288,7 +307,7 @@ proto_openvpn_teardown() {
 		"/var/run/openvpn.$iface.conf" \
 		"/var/run/openvpn.$iface.pass" \
 		"/var/run/openvpn.$iface.auth" \
-		"/var/run/openvpn.$iface.status" 
+		"/var/run/openvpn.$iface.status"
 	proto_kill_command "$iface"
 }
 

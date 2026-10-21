@@ -6,6 +6,7 @@ set nocompatible	" use vim defaults instead of 100% vi compatibility
 set backspace=indent,eol,start	" more powerful backspacing
 set autoindent		" always set autoindenting on
 set linebreak		" don't wrap words by default
+set pastetoggle=<F2>	" set paste mode
 set textwidth=0		" don't wrap lines by default
 set ruler			" show the cursor position all the time
 

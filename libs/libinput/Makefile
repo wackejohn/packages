@@ -40,9 +40,9 @@ MESON_ARGS += \
 	-Depoll-dir=no \
 	-Dlibwacom=true \
 	-Ddebug-gui=false \
-	-Dlua-plugins=disabled \
 	-Dtests=false \
-	-Dzshcompletiondir=no
+	-Dzshcompletiondir=no \
+	-Db_lundef=false
 
 define Build/InstallDev
 	$(INSTALL_DIR) $(1)/usr/include
