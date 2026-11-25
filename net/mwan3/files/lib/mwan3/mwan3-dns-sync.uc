@@ -67,6 +67,25 @@ let gfw_zone = globals.gfw_zone || 'gfw.';
 let gfw_port = globals.gfw_port || '6054';
 let gfw_dns = globals.gfw_dns || '8.8.8.8 8.8.4.4';
 
+let ub_cfg = ctx.get_all('unbound') || {};
+let ub_zone_servers = {};
+let ub_isp_servers = {};
+for (let secname, usec in ub_cfg) {
+	if (type(usec) != 'object' || usec['.type'] != 'zone' || usec.enabled == '0')
+		continue;
+	let srvs = type(usec.server) == 'array' ? usec.server : (usec.server ? split(trim(usec.server), /\s+/) : []);
+	if (length(srvs) == 0)
+		continue;
+	let srv_str = join(' ', srvs);
+	let znames = type(usec.zone_name) == 'array' ? usec.zone_name : (usec.zone_name ? split(trim(usec.zone_name), /\s+/) : []);
+	for (let zn in znames)
+		ub_zone_servers[zn] = srv_str;
+	if (usec.isp && length(usec.isp) > 0)
+		ub_isp_servers[usec.isp] = srv_str;
+}
+if (ub_zone_servers[gfw_zone])
+	gfw_dns = ub_zone_servers[gfw_zone];
+
 let ubus_conn = ubus.connect();
 let mwan3_status = ubus_conn ? ubus_conn.call('mwan3', 'status') : null;
 let mwan3_ifaces = (mwan3_status && mwan3_status.interfaces) ? mwan3_status.interfaces : null;
@@ -232,7 +251,7 @@ for (let iface, sec in cfg) {
 			ifaces: [],
 			fwd_zone: def.fwd_zone || '',
 			fwd_port: def.fwd_port || '',
-			fallback_dns: def.fallback_dns || '',
+			fallback_dns: ub_isp_servers[isp_name] || (def.fwd_zone && ub_zone_servers[def.fwd_zone]) || def.fallback_dns || '',
 			nftset_v4: def.nftset_v4 || '',
 			nftfile_v4: def.nftfile_v4 || '',
 			nftset_v6: def.nftset_v6 || '',

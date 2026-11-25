@@ -237,6 +237,21 @@ emit_domain_filter_aaaa() {
   fi
 }
 
+emit_zone_port_forward() {
+  local cfg="$1"
+  local enabled fwd_port zname
+  config_get_bool enabled "$cfg" enabled 0
+  [ "$enabled" -eq 1 ] || return 0
+  config_get fwd_port "$cfg" fwd_port ""
+  [ -n "$fwd_port" ] || return 0
+  UB_LIST_ZONE_NAMES=""
+  config_list_foreach "$cfg" zone_name bundle_zone_names
+  for zname in $UB_LIST_ZONE_NAMES ; do
+    echo "  port-forward: $fwd_port \"$zname\"" >> $UB_TOTAL_CONF
+    break
+  done
+}
+
 ##############################################################################
 
 unbound_mkdir() {
@@ -641,6 +656,7 @@ unbound_zone() {
         done
 
 
+        if [ -n "$servers_host$servers_ip" ] ; then
         for zonename in $UB_LIST_ZONE_NAMES ; do
           {
             # generate a forward-zone with or without tls
@@ -657,6 +673,7 @@ unbound_zone() {
             echo
           } >> $UB_ZONE_CONF
         done
+        fi
       fi
       ;;
 
@@ -1532,6 +1549,7 @@ unbound_include() {
   fi
 
   config_load unbound
+  config_foreach emit_zone_port_forward zone
   config_foreach emit_port_filter_aaaa port_filter_aaaa
   config_foreach emit_domain_filter_aaaa domain_filter_aaaa
 
