@@ -10,11 +10,11 @@ const LOCK_FILE = '/var/lock/mwan3-dns-sync.lock';
 const STATE_DIR = '/tmp/mwan3_dns_state';
 
 const ISP_DEFAULTS = {
-	ct: {
+	chinatelecom: {
 		prio: 1,
 		fallback_dns: '218.4.4.4 218.2.2.2 240e:5a::6666 240e:5b::6666'
 	},
-	cu: {
+	chinaunicom: {
 		prio: 2,
 		fwd_zone: 'cu.',
 		fwd_port: '6055',
@@ -24,7 +24,7 @@ const ISP_DEFAULTS = {
 		nftset_v6: 'cuv6',
 		nftfile_v6: '/etc/mwan3nftset/unicom6.txt'
 	},
-	cm: {
+	chinamobile: {
 		prio: 3,
 		fwd_zone: 'cm.',
 		fwd_port: '6056',
@@ -34,8 +34,12 @@ const ISP_DEFAULTS = {
 		nftset_v6: 'cmccv6',
 		nftfile_v6: '/etc/mwan3nftset/cmcc6.txt'
 	},
-	lte: {
+	chinabroadnet: {
 		prio: 4,
+		fallback_dns: '223.5.5.5 119.29.29.29 2400:3200::1 240c::6666'
+	},
+	lte: {
+		prio: 5,
 		fallback_dns: '218.4.4.4 218.2.2.2 240e:5a::6666 240e:5b::6666'
 	}
 };
