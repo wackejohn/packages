@@ -270,7 +270,15 @@ index cadb95e..ab6f57f 100644
  			iq->qinfo_out.local_alias = NULL;
  			iq->minimise_count = 0;
  		}
-@@ -4216,6 +4246,28 @@ processFinished(struct module_qstate* qstate, struct iter_qstate* iq,
+@@ -3339,6 +3369,7 @@ processQueryResponse(struct module_qstate* qstate, struct iter_qstate* iq,
+ 				"expired");
+ 			iter_make_minimal(iq->response->rep);
+ 		}
++		iq->response->qinfo.fwd_port = qstate->qinfo.fwd_port;
+ 		if(!qstate->no_cache_store)
+ 			iter_dns_store(qstate->env, &iq->response->qinfo,
+ 				iq->response->rep,
+@@ -4216,6 +4247,28 @@ processFinished(struct module_qstate* qstate, struct iter_qstate* iq,
  		}
  	}
  
