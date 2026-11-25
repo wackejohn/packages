@@ -194,30 +194,37 @@ function update_isp_nftsets() {
 		}
 	}
 
-	/* Update Telegram CIDRs */
+	/* Update Telegram CIDRs (split IPv4 -> telegram.txt, IPv6 -> telegram6.txt) */
 	let tg_tmp = '/tmp/mwan3_dl_telegram.txt';
-	let tg_dst = '/etc/mwan3nftset/telegram.txt';
+	let tg_dst_v4 = '/etc/mwan3nftset/telegram.txt';
+	let tg_dst_v6 = '/etc/mwan3nftset/telegram6.txt';
 	if (fetch_url(telegram_url, tg_tmp)) {
 		let raw = fs.readfile(tg_tmp) || '';
 		fs.unlink(tg_tmp);
 		let tg_v4 = [];
 		let tg_v6 = [];
-		let tg_all = [];
 		for (let l in split(raw, '\n')) {
 			l = trim(l);
-			if (valid_cidr(l, 4)) { push(tg_v4, l); push(tg_all, l); }
-			else if (valid_cidr(l, 6)) { push(tg_v6, l); push(tg_all, l); }
+			if (valid_cidr(l, 4)) push(tg_v4, l);
+			else if (valid_cidr(l, 6)) push(tg_v6, l);
 		}
 		if (length(tg_v4) >= 5) {
-			let old_tg = count_lines(tg_dst);
-			let new_tg = join('\n', tg_all) + '\n';
-			fs.writefile(tg_dst + '.tmp', new_tg);
-			fs.rename(tg_dst + '.tmp', tg_dst);
+			let old_v4 = count_lines(tg_dst_v4);
+			let new_v4 = join('\n', tg_v4) + '\n';
+			fs.writefile(tg_dst_v4 + '.tmp', new_v4);
+			fs.rename(tg_dst_v4 + '.tmp', tg_dst_v4);
 			if (has_ipset_dir)
-				fs.writefile('/etc/mwan3ipset/telegram.txt', new_tg);
+				fs.writefile('/etc/mwan3ipset/telegram.txt', new_v4);
 			load_cidrs_to_nft(gfw_set_v4, tg_v4);
-			load_cidrs_to_nft(gfw_set_v6, tg_v6);
-			write_log('INFO', sprintf('Telegram CIDRs: updated (%d -> %d entries, v4=%d v6=%d)', old_tg, length(tg_all), length(tg_v4), length(tg_v6)));
+			if (length(tg_v6) > 0) {
+				let new_v6 = join('\n', tg_v6) + '\n';
+				fs.writefile(tg_dst_v6 + '.tmp', new_v6);
+				fs.rename(tg_dst_v6 + '.tmp', tg_dst_v6);
+				if (has_ipset_dir)
+					fs.writefile('/etc/mwan3ipset/telegram6.txt', new_v6);
+				load_cidrs_to_nft(gfw_set_v6, tg_v6);
+			}
+			write_log('INFO', sprintf('Telegram CIDRs: updated (v4: %d -> %d, v6: %d)', old_v4, length(tg_v4), length(tg_v6)));
 		} else {
 			write_log('ERR', 'Telegram CIDRs: validation failed');
 			failed_count++;

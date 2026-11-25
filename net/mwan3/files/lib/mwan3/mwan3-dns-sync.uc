@@ -336,23 +336,23 @@ function sync_mwan3_dns_routes(isps_list, gfw_dns_str) {
 }
 
 function sync_telegram_nftsets() {
-	let tg_file = fs.access('/etc/mwan3nftset/telegram.txt', 'r') ? '/etc/mwan3nftset/telegram.txt' : '/etc/mwan3ipset/telegram.txt';
-	let content = fs.readfile(tg_file);
-	if (!content)
-		return;
 	let lu = cfg.list_update || {};
 	let set_v4 = (lu.gfw_nftset_v4 && length(trim(lu.gfw_nftset_v4)) > 0) ? trim(lu.gfw_nftset_v4) : 'gfwlist';
 	let set_v6 = (lu.gfw_nftset_v6 && length(trim(lu.gfw_nftset_v6)) > 0) ? trim(lu.gfw_nftset_v6) : 'gfwlist6';
 	let v4 = [];
 	let v6 = [];
-	for (let line in split(content, '\n')) {
-		line = trim(line);
-		if (length(line) == 0 || substr(line, 0, 1) == '#')
-			continue;
-		if (index(line, ':') >= 0)
-			push(v6, line);
-		else if (match(line, /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/))
-			push(v4, line);
+	for (let fpath in ['/etc/mwan3nftset/telegram.txt', '/etc/mwan3nftset/telegram6.txt']) {
+		let content = fs.readfile(fpath);
+		if (!content) continue;
+		for (let line in split(content, '\n')) {
+			line = trim(line);
+			if (length(line) == 0 || substr(line, 0, 1) == '#')
+				continue;
+			if (index(line, ':') >= 0)
+				push(v6, line);
+			else if (match(line, /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/))
+				push(v4, line);
+		}
 	}
 	for (let pair in [[set_v4, v4], [set_v6, v6]]) {
 		let sname = pair[0];
