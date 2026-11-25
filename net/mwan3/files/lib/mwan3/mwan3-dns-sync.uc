@@ -65,7 +65,7 @@ let resolv_auto = globals.resolv_auto || '/tmp/resolv.conf.d/resolv.conf.auto';
 let global_fallback_dns = globals.fallback_dns || '223.5.5.5 119.29.29.29 2400:3200::1 240c::6666';
 let gfw_zone = globals.gfw_zone || 'gfw.';
 let gfw_port = globals.gfw_port || '6054';
-let gfw_dns = globals.gfw_dns || '8.8.8.8 8.8.4.4';
+let gfw_dns = globals.gfw_dns || '8.8.8.8 8.8.4.4 2001:4860:4860::8888 2001:4860:4860::8844';
 
 let ub_cfg = ctx.get_all('unbound') || {};
 let ub_zone_servers = {};
