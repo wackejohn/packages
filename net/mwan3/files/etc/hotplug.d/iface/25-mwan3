@@ -173,4 +173,11 @@ esac
 
 mwan3_flush_conntrack "$INTERFACE" "$ACTION"
 
+case "$ACTION" in
+	connected|disconnected|ifup|ifdown)
+		[ "$MWAN3_STARTUP" != "init" ] && [ -x /lib/mwan3/mwan3-dns-sync.uc ] && \
+			/lib/mwan3/mwan3-dns-sync.uc >/dev/null 2>&1 &
+		;;
+esac
+
 exit 0
