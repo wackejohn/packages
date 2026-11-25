@@ -264,7 +264,7 @@ function split_v4_v6_ips(dns_list) {
 	return { v4, v6 };
 }
 
-function sync_mwan3_dns_routes(isps_list, gfw_dns_str) {
+function sync_mwan3_dns_routes(isps_list, primary_isp_name, primary_dns_str, gfw_dns_str) {
 	let p = fs.popen('nft list chain inet mwan3 mwan3_rules 2>/dev/null', 'r');
 	if (!p)
 		return;
@@ -278,9 +278,10 @@ function sync_mwan3_dns_routes(isps_list, gfw_dns_str) {
 	];
 
 	for (let isp in isps_list) {
-		if (!isp.online || length(isp.dns_str) == 0)
+		let dns_for_isp = (isp.name == primary_isp_name && length(primary_dns_str) > 0) ? primary_dns_str : isp.dns_str;
+		if (!isp.online || length(dns_for_isp) == 0)
 			continue;
-		let ips = split_v4_v6_ips([isp.dns_str]);
+		let ips = split_v4_v6_ips([dns_for_isp]);
 		let mark_v4 = null;
 		let mark_v6 = null;
 		for (let iface in isp.ifaces) {
@@ -433,9 +434,11 @@ for (let name, grp in isp_groups) {
 sort(isps, (a, b) => a.prio - b.prio);
 
 let primary_dns = '';
+let primary_isp_name = '';
 for (let isp in isps) {
 	if (isp.online && length(isp.dns_str) > 0) {
 		primary_dns = isp.dns_str;
+		primary_isp_name = isp.name;
 		break;
 	}
 }
@@ -476,8 +479,8 @@ for (let isp in isps) {
 if (length(gfw_zone) > 0 && length(gfw_dns) > 0)
 	update_unbound_zone('gfw', gfw_zone, gfw_port, join(' ', dedup_words([gfw_dns])));
 
-/* Ensure all grouped DNS IPs (both dynamic ISP DNS and manual/GFW DNS) exit via their dedicated ISP/VPN policy */
-sync_mwan3_dns_routes(isps, gfw_dns);
+/* Ensure all grouped DNS IPs (ISP DNS, primary public DNS, and GFW DNS) exit via their dedicated ISP/VPN policy */
+sync_mwan3_dns_routes(isps, primary_isp_name, primary_dns, gfw_dns);
 
 /* Ensure local Telegram CIDRs are loaded into gfwlist / gfwlist6 after mwan3 start/reload */
 sync_telegram_nftsets();
