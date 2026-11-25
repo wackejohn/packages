@@ -297,9 +297,9 @@ function sync_mwan3_dns_routes(isps_list, gfw_dns_str) {
 			}
 		}
 		if (mark_v4 && length(ips.v4) > 0)
-			push(nft_lines, sprintf('add rule inet mwan3 mwan3_isp_dns ip daddr { %s } meta l4proto { tcp, udp } th dport 53 meta mark & 0x0000ff00 == 0x00000000 meta mark set meta mark & %s | %s', join(', ', ips.v4), mark_v4.mask, mark_v4.val));
+			push(nft_lines, sprintf('add rule inet mwan3 mwan3_isp_dns ip daddr { %s } meta mark & 0x0000ff00 == 0x00000000 meta mark set meta mark & %s | %s', join(', ', ips.v4), mark_v4.mask, mark_v4.val));
 		if (mark_v6 && length(ips.v6) > 0)
-			push(nft_lines, sprintf('add rule inet mwan3 mwan3_isp_dns ip6 daddr { %s } meta l4proto { tcp, udp } th dport 53 meta mark & 0x0000ff00 == 0x00000000 meta mark set meta mark & %s | %s', join(', ', ips.v6), mark_v6.mask, mark_v6.val));
+			push(nft_lines, sprintf('add rule inet mwan3 mwan3_isp_dns ip6 daddr { %s } meta mark & 0x0000ff00 == 0x00000000 meta mark set meta mark & %s | %s', join(', ', ips.v6), mark_v6.mask, mark_v6.val));
 	}
 
 	let gfw_policy = globals.gfw_policy || '';
@@ -315,9 +315,9 @@ function sync_mwan3_dns_routes(isps_list, gfw_dns_str) {
 		if (system('nft list chain inet mwan3 ' + shell_quote('mwan3_policy_' + gfw_policy) + ' >/dev/null 2>&1') == 0) {
 			let gips = split_v4_v6_ips([gfw_dns_str]);
 			if (length(gips.v4) > 0)
-				push(nft_lines, sprintf('add rule inet mwan3 mwan3_isp_dns ip daddr { %s } meta l4proto { tcp, udp } th dport 53 meta mark & 0x0000ff00 == 0x00000000 jump %s', join(', ', gips.v4), 'mwan3_policy_' + gfw_policy));
+				push(nft_lines, sprintf('add rule inet mwan3 mwan3_isp_dns ip daddr { %s } meta mark & 0x0000ff00 == 0x00000000 jump %s', join(', ', gips.v4), 'mwan3_policy_' + gfw_policy));
 			if (length(gips.v6) > 0)
-				push(nft_lines, sprintf('add rule inet mwan3 mwan3_isp_dns ip6 daddr { %s } meta l4proto { tcp, udp } th dport 53 meta mark & 0x0000ff00 == 0x00000000 jump %s', join(', ', gips.v6), 'mwan3_policy_' + gfw_policy));
+				push(nft_lines, sprintf('add rule inet mwan3 mwan3_isp_dns ip6 daddr { %s } meta mark & 0x0000ff00 == 0x00000000 jump %s', join(', ', gips.v6), 'mwan3_policy_' + gfw_policy));
 		}
 	}
 
