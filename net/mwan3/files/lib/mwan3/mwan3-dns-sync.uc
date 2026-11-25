@@ -442,6 +442,23 @@ for (let isp in isps) {
 if (length(primary_dns) == 0)
 	primary_dns = join(' ', dedup_words([global_fallback_dns]));
 
+/* Preserve extra/public DNS configured on the UCI '.' zone (they follow the active mwan3 default policy) */
+if (ub_zone_servers['.']) {
+	let isp_own_set = {};
+	for (let isp in isps) {
+		for (let d in split(isp.dns_str + ' ' + isp.fallback_dns, /\s+/)) {
+			if (length(d) > 0) isp_own_set[d] = true;
+		}
+	}
+	let extra_pub = [];
+	for (let d in split(ub_zone_servers['.'], /\s+/)) {
+		if (length(d) > 0 && !isp_own_set[d])
+			push(extra_pub, d);
+	}
+	if (length(extra_pub) > 0)
+		primary_dns = join(' ', dedup_words([primary_dns, ...extra_pub]));
+}
+
 /* Update primary default zone ('.' on port 0 / 6053) */
 update_unbound_zone('primary', '.', '0', primary_dns);
 
