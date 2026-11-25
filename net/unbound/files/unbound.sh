@@ -76,6 +76,10 @@ UB_LIST_NETW_ALL=""
 UB_LIST_NETW_LAN=""
 UB_LIST_NETW_WAN=""
 UB_LIST_INSECURE=""
+UB_D_GFW_FILTER_AAAA=""
+UB_LIST_FA_HAS_A=""
+UB_LIST_FA_ALWAYS=""
+UB_LIST_FA_OFF=""
 UB_LIST_ZONE_SERVERS=""
 UB_LIST_ZONE_NAMES=""
 
@@ -215,6 +219,18 @@ bundle_zone_servers() {
 
 bundle_domain_insecure() {
   UB_LIST_INSECURE="$UB_LIST_INSECURE $1"
+}
+
+bundle_fa_has_a() {
+  UB_LIST_FA_HAS_A="$UB_LIST_FA_HAS_A $1"
+}
+
+bundle_fa_always() {
+  UB_LIST_FA_ALWAYS="$UB_LIST_FA_ALWAYS $1"
+}
+
+bundle_fa_off() {
+  UB_LIST_FA_OFF="$UB_LIST_FA_OFF $1"
 }
 
 ##############################################################################
@@ -1378,6 +1394,10 @@ unbound_uci() {
   config_get UB_NEG_TTL_MAX "$cfg" ttl_neg_max 1000
 
   config_list_foreach "$cfg" domain_insecure bundle_domain_insecure
+  config_get UB_D_GFW_FILTER_AAAA "$cfg" gfw_filter_aaaa ""
+  config_list_foreach "$cfg" domain_filter_aaaa_has_a bundle_fa_has_a
+  config_list_foreach "$cfg" domain_filter_aaaa_always bundle_fa_always
+  config_list_foreach "$cfg" domain_filter_aaaa_off bundle_fa_off
   config_list_foreach "$cfg" iface_lan bundle_lan_networks
   config_list_foreach "$cfg" iface_wan bundle_wan_networks
 
@@ -1507,6 +1527,22 @@ unbound_include() {
     {
       # Pull your own "server:" options here
       echo "include: $UB_SRV_CONF"
+      echo
+    } >> $UB_TOTAL_CONF
+  fi
+
+  if [ -n "$UB_D_GFW_FILTER_AAAA" ] || [ -n "$UB_LIST_FA_HAS_A" ] || [ -n "$UB_LIST_FA_ALWAYS" ] || [ -n "$UB_LIST_FA_OFF" ] ; then
+    {
+      [ -n "$UB_D_GFW_FILTER_AAAA" ] && echo "  port-filter-aaaa: 6054 $UB_D_GFW_FILTER_AAAA"
+      for domain in $UB_LIST_FA_HAS_A ; do
+        echo "  domain-filter-aaaa: \"$domain\" has-a"
+      done
+      for domain in $UB_LIST_FA_ALWAYS ; do
+        echo "  domain-filter-aaaa: \"$domain\" always"
+      done
+      for domain in $UB_LIST_FA_OFF ; do
+        echo "  domain-filter-aaaa: \"$domain\" off"
+      done
       echo
     } >> $UB_TOTAL_CONF
   fi
