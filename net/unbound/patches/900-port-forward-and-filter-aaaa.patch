@@ -197,7 +197,7 @@ index e848e83..0efeb7e 100644
  	fptr_ok(fptr_whitelist_modenv_detect_cycle(
  		qstate->env->detect_cycle));
 diff --git a/iterator/iterator.c b/iterator/iterator.c
-index cadb95e..417eaeb 100644
+index cadb95e..ab6f57f 100644
 --- a/iterator/iterator.c
 +++ b/iterator/iterator.c
 @@ -836,6 +836,7 @@ generate_sub_request(uint8_t* qname, size_t qnamelen, uint16_t qtype,
@@ -208,10 +208,11 @@ index cadb95e..417eaeb 100644
  	qinf.local_alias = NULL;
  
  	/* RD should be set only when sending the query back through the INIT
-@@ -1365,6 +1366,23 @@ forward_request(struct module_qstate* qstate, struct iter_qstate* iq)
+@@ -1365,11 +1366,39 @@ forward_request(struct module_qstate* qstate, struct iter_qstate* iq)
  		dname_remove_label(&delname, &delnamelen);
  	dp = forwards_lookup(qstate->env->fwds, delname, iq->qchase.qclass,
  		nolock);
++	int used_port_fwd = 0;
 +	if(qstate->qinfo.fwd_port != 0 && (!dp || dname_is_root(dp->name))) {
 +		uint8_t pfbuf[LDNS_MAX_DOMAINLEN + 1];
 +		size_t pflen = sizeof(pfbuf);
@@ -223,6 +224,7 @@ index cadb95e..417eaeb 100644
 +				iq->qchase.qclass, nolock);
 +			if(pdp) {
 +				dp = pdp;
++				used_port_fwd = 1;
 +			} else if(dp) {
 +				dp = forwards_lookup(qstate->env->fwds, delname,
 +					iq->qchase.qclass, nolock);
@@ -232,7 +234,21 @@ index cadb95e..417eaeb 100644
  	if(!dp) return 0;
  	/* send recursion desired to forward addr */
  	iq->chase_flags |= BIT_RD; 
-@@ -1519,11 +1537,11 @@ processInitRequest(struct module_qstate* qstate, struct iter_qstate* iq,
+ 	iq->dp = delegpt_copy(dp, qstate->region);
+ 	lock_rw_unlock(&qstate->env->fwds->lock);
++	if(used_port_fwd && iq->dp) {
++		uint8_t root = 0;
++		uint8_t* rname = regional_alloc_init(qstate->region, &root, 1);
++		if(rname) {
++			iq->dp->name = rname;
++			iq->dp->namelen = 1;
++			iq->dp->namelabs = 1;
++		}
++	}
+ 	/* iq->dp checked by caller */
+ 	verbose(VERB_ALGO, "forwarding request");
+ 	return 1;
+@@ -1519,11 +1548,11 @@ processInitRequest(struct module_qstate* qstate, struct iter_qstate* iq,
  		verbose(VERB_ALGO, "cache blacklisted, going to the network");
  		msg = NULL;
  	} else if(!qstate->no_cache_lookup) {
@@ -246,7 +262,7 @@ index cadb95e..417eaeb 100644
  		if(!msg && qstate->env->neg_cache &&
  			iter_qname_indicates_dnssec(qstate->env, &iq->qchase)) {
  			/* lookup in negative cache; may result in
-@@ -2622,6 +2640,7 @@ processQueryTargets(struct module_qstate* qstate, struct iter_qstate* iq,
+@@ -2622,6 +2651,7 @@ processQueryTargets(struct module_qstate* qstate, struct iter_qstate* iq,
  			iq->qinfo_out.qname_len = iq->dp->namelen;
  			iq->qinfo_out.qtype = LDNS_RR_TYPE_A;
  			iq->qinfo_out.qclass = iq->qchase.qclass;
@@ -254,7 +270,7 @@ index cadb95e..417eaeb 100644
  			iq->qinfo_out.local_alias = NULL;
  			iq->minimise_count = 0;
  		}
-@@ -4216,6 +4235,28 @@ processFinished(struct module_qstate* qstate, struct iter_qstate* iq,
+@@ -4216,6 +4246,28 @@ processFinished(struct module_qstate* qstate, struct iter_qstate* iq,
  		}
  	}
  
@@ -283,7 +299,7 @@ index cadb95e..417eaeb 100644
  	/* we have finished processing this query */
  	qstate->ext_state[id] = module_finished;
  
-@@ -4262,6 +4303,10 @@ void
+@@ -4262,6 +4314,10 @@ void
  iter_inform_super(struct module_qstate* qstate, int id, 
  	struct module_qstate* super)
  {
