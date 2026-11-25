@@ -75,6 +75,7 @@ start_service() {
 	mwan3_flush_stale_conntrack
 	mwan3_dnsmasq_hup
 	[ -x /lib/mwan3/mwan3-dns-sync.uc ] && /lib/mwan3/mwan3-dns-sync.uc >/dev/null 2>&1 &
+	[ -x /lib/mwan3/mwan3-list-update.uc ] && /lib/mwan3/mwan3-list-update.uc sync_cron >/dev/null 2>&1 &
 
 	# If software flow offloading is active, flush all conntrack entries so
 	# existing flows re-establish under the new policy rules immediately rather
