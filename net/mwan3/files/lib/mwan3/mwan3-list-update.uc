@@ -10,7 +10,7 @@ const MAX_LOG_LINES = 300;
 const CRON_FILE = '/etc/crontabs/root';
 const CRON_TAG = '# mwan3-list-update';
 
-const DEFAULT_ISP_BASE = 'https://raw.githubusercontent.com/gaoyifan/china-operator-ip/ip-lists';
+const DEFAULT_ISP_BASE = 'https://china-operator-ip.yfgao.com';
 const DEFAULT_GFWLIST_URL = 'https://raw.githubusercontent.com/gfwlist/gfwlist/master/gfwlist.txt';
 const DEFAULT_TELEGRAM_URL = 'https://core.telegram.org/resources/cidr.txt';
 
