@@ -9,6 +9,37 @@ import { log_open, log_msg } from 'mwan3.common';
 const LOCK_FILE = '/var/lock/mwan3-dns-sync.lock';
 const STATE_DIR = '/tmp/mwan3_dns_state';
 
+const ISP_DEFAULTS = {
+	ct: {
+		prio: 1,
+		fallback_dns: '218.4.4.4 218.2.2.2 240e:5a::6666 240e:5b::6666'
+	},
+	cu: {
+		prio: 2,
+		fwd_zone: 'cu.',
+		fwd_port: '6055',
+		fallback_dns: '221.6.4.66 58.240.57.33 2408:8888::8 2408:8000:aaaa::',
+		nftset_v4: 'cu',
+		nftfile_v4: '/etc/mwan3nftset/unicom.txt',
+		nftset_v6: 'cuv6',
+		nftfile_v6: '/etc/mwan3nftset/unicom6.txt'
+	},
+	cm: {
+		prio: 3,
+		fwd_zone: 'cm.',
+		fwd_port: '6056',
+		fallback_dns: '112.4.0.55 221.131.143.69 2409:8020:2000::88 2409:8020:2000::8',
+		nftset_v4: 'cmcc',
+		nftfile_v4: '/etc/mwan3nftset/cmcc.txt',
+		nftset_v6: 'cmccv6',
+		nftfile_v6: '/etc/mwan3nftset/cmcc6.txt'
+	},
+	lte: {
+		prio: 4,
+		fallback_dns: '218.4.4.4 218.2.2.2 240e:5a::6666 240e:5b::6666'
+	}
+};
+
 log_open('mwan3-dns-sync');
 
 let lock_fp = fs.open(LOCK_FILE, 'w');
@@ -20,20 +51,17 @@ if (!lock_fp || !lock_fp.lock('x')) {
 fs.mkdir(STATE_DIR);
 
 let ctx = uci.cursor();
-let cfg = ctx.get_all('mwan3_dns');
+let cfg = ctx.get_all('mwan3');
 if (!cfg)
 	exit(0);
 
-let main_cfg = cfg.main || {};
-if (main_cfg.enabled == '0')
-	exit(0);
-
-let unbound_ctl = main_cfg.unbound_control || '/usr/sbin/unbound-control';
-let resolv_auto = main_cfg.resolv_auto || '/tmp/resolv.conf.d/resolv.conf.auto';
-let global_fallback_dns = main_cfg.fallback_dns || '223.5.5.5 119.29.29.29 2400:3200::1 240c::6666';
-let gfw_zone = main_cfg.gfw_zone || 'gfw.';
-let gfw_port = main_cfg.gfw_port || '6054';
-let gfw_dns = main_cfg.gfw_dns || '8.8.8.8 8.8.4.4';
+let globals = cfg.globals || {};
+let unbound_ctl = globals.unbound_control || '/usr/sbin/unbound-control';
+let resolv_auto = globals.resolv_auto || '/tmp/resolv.conf.d/resolv.conf.auto';
+let global_fallback_dns = globals.fallback_dns || '223.5.5.5 119.29.29.29 2400:3200::1 240c::6666';
+let gfw_zone = globals.gfw_zone || 'gfw.';
+let gfw_port = globals.gfw_port || '6054';
+let gfw_dns = globals.gfw_dns || '8.8.8.8 8.8.4.4';
 
 let ubus_conn = ubus.connect();
 let mwan3_status = ubus_conn ? ubus_conn.call('mwan3', 'status') : null;
@@ -42,9 +70,6 @@ let mwan3_ifaces = (mwan3_status && mwan3_status.interfaces) ? mwan3_status.inte
 function is_iface_online(iface) {
 	if (mwan3_ifaces) {
 		if (mwan3_ifaces[iface] && mwan3_ifaces[iface].status == 'online')
-			return true;
-		let iface6 = iface + '_6';
-		if (mwan3_ifaces[iface6] && mwan3_ifaces[iface6].status == 'online')
 			return true;
 		return false;
 	}
@@ -102,14 +127,14 @@ function shell_quote(s) {
 function nft_set_state(set_name) {
 	let p = fs.popen('nft list set inet mwan3 ' + shell_quote(set_name) + ' 2>/dev/null', 'r');
 	if (!p)
-		return 0; /* missing */
+		return 0;
 	let out = p.read('all');
 	let rc = p.close();
 	if (rc != 0)
-		return 0; /* missing */
+		return 0;
 	if (index(out, 'elements =') >= 0)
-		return 2; /* loaded with elements */
-	return 1; /* exists but empty */
+		return 2;
+	return 1;
 }
 
 function sync_nft_set(set_name, file_path, want_loaded) {
@@ -121,7 +146,7 @@ function sync_nft_set(set_name, file_path, want_loaded) {
 		if (!file_path || !fs.stat(file_path))
 			return;
 		if (st == 2)
-			return; /* already loaded */
+			return;
 
 		let content = fs.readfile(file_path);
 		if (!content || length(trim(content)) == 0)
@@ -185,45 +210,62 @@ function update_unbound_zone(state_key, zone_name, flush_port, dns_str) {
 	}
 }
 
+/* Group mwan3 interfaces by option 'isp' (also strip _6 suffix if user tagged only v4 or both) */
+let isp_groups = {};
+
+for (let iface, sec in cfg) {
+	if (type(sec) != 'object' || sec['.type'] != 'interface')
+		continue;
+	if (sec.enabled == '0' || !sec.isp || length(sec.isp) == 0)
+		continue;
+
+	let isp_name = sec.isp;
+	if (!isp_groups[isp_name]) {
+		let def = ISP_DEFAULTS[isp_name] || {};
+		isp_groups[isp_name] = {
+			name: isp_name,
+			prio: def.prio || 100,
+			ifaces: [],
+			fwd_zone: def.fwd_zone || '',
+			fwd_port: def.fwd_port || '',
+			fallback_dns: def.fallback_dns || '',
+			nftset_v4: def.nftset_v4 || '',
+			nftfile_v4: def.nftfile_v4 || '',
+			nftset_v6: def.nftset_v6 || '',
+			nftfile_v6: def.nftfile_v6 || ''
+		};
+	}
+	if (sec.isp_priority && +sec.isp_priority < isp_groups[isp_name].prio)
+		isp_groups[isp_name].prio = +sec.isp_priority;
+
+	push(isp_groups[isp_name].ifaces, iface);
+}
+
 let resolv_map = parse_resolv_auto(resolv_auto);
 let isps = [];
 
-for (let name, sec in cfg) {
-	if (type(sec) != 'object' || sec['.type'] != 'isp')
-		continue;
-
-	let prio = +(sec.priority || 100);
-	let ifaces = type(sec.interface) == 'array' ? sec.interface : (sec.interface ? [sec.interface] : []);
-	let fb_dns = sec.fallback_dns || '';
-
+for (let name, grp in isp_groups) {
 	let online = false;
 	let raw_dns = [];
-	for (let iface in ifaces) {
+
+	for (let iface in grp.ifaces) {
 		if (is_iface_online(iface)) {
 			online = true;
 			if (resolv_map[iface])
 				push(raw_dns, ...resolv_map[iface]);
-			if (resolv_map[iface + '_6'])
+			/* If only v4 iface was tagged with isp, also pick up matching _6 resolv entries */
+			if (!match(iface, /_6$/) && resolv_map[iface + '_6'])
 				push(raw_dns, ...resolv_map[iface + '_6']);
 		}
 	}
 
 	let dns_arr = dedup_words(raw_dns);
-	if (online && length(dns_arr) == 0 && length(fb_dns) > 0)
-		dns_arr = dedup_words([fb_dns]);
+	if (online && length(dns_arr) == 0 && length(grp.fallback_dns) > 0)
+		dns_arr = dedup_words([grp.fallback_dns]);
 
-	push(isps, {
-		name: name,
-		prio: prio,
-		online: online,
-		dns_str: join(' ', dns_arr),
-		fwd_zone: sec.fwd_zone || '',
-		fwd_port: sec.fwd_port || '',
-		nftset_v4: sec.nftset_v4 || '',
-		nftfile_v4: sec.nftfile_v4 || '',
-		nftset_v6: sec.nftset_v6 || '',
-		nftfile_v6: sec.nftfile_v6 || ''
-	});
+	grp.online = online;
+	grp.dns_str = join(' ', dns_arr);
+	push(isps, grp);
 }
 
 sort(isps, (a, b) => a.prio - b.prio);
