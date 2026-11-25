@@ -25,8 +25,8 @@ const ISP_FILES = [
 	{ name: 'china6.txt', family: 6, min_lines: 50 },
 	{ name: 'cernet.txt', family: 4, min_lines: 5 },
 	{ name: 'cernet6.txt', family: 6, min_lines: 2 },
-	{ name: 'tietong.txt', family: 4, min_lines: 5 },
-	{ name: 'tietong6.txt', family: 6, min_lines: 2 }
+	{ name: 'cstnet.txt', family: 4, min_lines: 5 },
+	{ name: 'cstnet6.txt', family: 6, min_lines: 1 }
 ];
 
 function now_str() {
@@ -101,7 +101,7 @@ let do_gfw = (action == 'gfwlist' || (action == 'all' && cfg_lu.update_gfwlist !
 function fetch_url(url, dest_path) {
 	let cmd = '';
 	if (fs.access('/usr/bin/curl', 'x'))
-		cmd = sprintf('/usr/bin/curl -fsSL --connect-timeout 15 --max-time 60 -o %s %s 2>/dev/null', shell_quote(dest_path), shell_quote(url));
+		cmd = sprintf('/usr/bin/curl -fsSL --retry 2 --connect-timeout 15 --max-time 60 -o %s %s 2>/dev/null', shell_quote(dest_path), shell_quote(url));
 	else if (fs.access('/usr/bin/wget', 'x'))
 		cmd = sprintf('/usr/bin/wget -q -T 30 -O %s %s 2>/dev/null', shell_quote(dest_path), shell_quote(url));
 	else
@@ -247,9 +247,9 @@ function collect_custom_domains() {
 		line = trim(line);
 		if (length(line) == 0 || substr(line, 0, 1) == '#')
 			continue;
-		let m = match(line, /^(?:server|nftset|address)=\/\.?([^\/]+)\//);
-		if (m && length(m[1]) > 0)
-			custom[lc(m[1])] = true;
+		let m = match(line, /^(server|nftset|address)=\/\.?([^\/]+)\//);
+		if (m && length(m[2]) > 0)
+			custom[lc(m[2])] = true;
 	}
 	return custom;
 }
