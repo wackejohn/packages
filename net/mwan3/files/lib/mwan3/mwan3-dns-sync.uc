@@ -233,6 +233,108 @@ function update_unbound_zone(state_key, zone_name, flush_port, dns_str) {
 	}
 }
 
+function get_iface_mark(iface) {
+	let p = fs.popen('nft list chain inet mwan3 ' + shell_quote('mwan3_iface_in_' + iface) + ' 2>/dev/null', 'r');
+	if (!p)
+		return null;
+	let out = p.read('all');
+	p.close();
+	let m = match(out, /meta mark set meta mark & (0x[0-9a-fA-F]+) \| (0x[0-9a-fA-F]+)/);
+	if (m)
+		return { mask: m[1], val: m[2] };
+	return null;
+}
+
+function split_v4_v6_ips(dns_list) {
+	let v4 = [];
+	let v6 = [];
+	let seen = {};
+	for (let raw in dns_list) {
+		for (let tok in split(trim(raw), /\s+/)) {
+			let ip = split(tok, /[@#]/)[0];
+			if (length(ip) == 0 || seen[ip])
+				continue;
+			seen[ip] = true;
+			if (index(ip, ':') >= 0)
+				push(v6, ip);
+			else if (match(ip, /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/))
+				push(v4, ip);
+		}
+	}
+	return { v4, v6 };
+}
+
+function sync_mwan3_dns_routes(isps_list, gfw_dns_str) {
+	let p = fs.popen('nft list chain inet mwan3 mwan3_rules 2>/dev/null', 'r');
+	if (!p)
+		return;
+	let rules_out = p.read('all');
+	if (p.close() != 0)
+		return;
+
+	let nft_lines = [
+		'add chain inet mwan3 mwan3_isp_dns',
+		'flush chain inet mwan3 mwan3_isp_dns'
+	];
+
+	for (let isp in isps_list) {
+		if (!isp.online || length(isp.dns_str) == 0)
+			continue;
+		let ips = split_v4_v6_ips([isp.dns_str]);
+		let mark_v4 = null;
+		let mark_v6 = null;
+		for (let iface in isp.ifaces) {
+			if (!is_iface_online(iface))
+				continue;
+			let isec = cfg[iface];
+			let fam = (isec && isec.family) ? isec.family : (match(iface, /_6$/) ? 'ipv6' : 'ipv4');
+			if (fam == 'ipv6') {
+				if (!mark_v6)
+					mark_v6 = get_iface_mark(iface);
+			} else {
+				if (!mark_v4)
+					mark_v4 = get_iface_mark(iface);
+			}
+		}
+		if (mark_v4 && length(ips.v4) > 0)
+			push(nft_lines, sprintf('add rule inet mwan3 mwan3_isp_dns ip daddr { %s } meta l4proto { tcp, udp } th dport 53 meta mark & 0x0000ff00 == 0x00000000 meta mark set meta mark & %s | %s', join(', ', ips.v4), mark_v4.mask, mark_v4.val));
+		if (mark_v6 && length(ips.v6) > 0)
+			push(nft_lines, sprintf('add rule inet mwan3 mwan3_isp_dns ip6 daddr { %s } meta l4proto { tcp, udp } th dport 53 meta mark & 0x0000ff00 == 0x00000000 meta mark set meta mark & %s | %s', join(', ', ips.v6), mark_v6.mask, mark_v6.val));
+	}
+
+	let gfw_policy = globals.gfw_policy || '';
+	if (length(gfw_policy) == 0) {
+		for (let rname in ['AntiGFW_DNS', 'GFW_4', 'GFW_6']) {
+			if (cfg[rname] && cfg[rname].use_policy) {
+				gfw_policy = cfg[rname].use_policy;
+				break;
+			}
+		}
+	}
+	if (length(gfw_policy) > 0 && length(gfw_dns_str) > 0) {
+		if (system('nft list chain inet mwan3 ' + shell_quote('mwan3_policy_' + gfw_policy) + ' >/dev/null 2>&1') == 0) {
+			let gips = split_v4_v6_ips([gfw_dns_str]);
+			if (length(gips.v4) > 0)
+				push(nft_lines, sprintf('add rule inet mwan3 mwan3_isp_dns ip daddr { %s } meta l4proto { tcp, udp } th dport 53 meta mark & 0x0000ff00 == 0x00000000 jump %s', join(', ', gips.v4), 'mwan3_policy_' + gfw_policy));
+			if (length(gips.v6) > 0)
+				push(nft_lines, sprintf('add rule inet mwan3 mwan3_isp_dns ip6 daddr { %s } meta l4proto { tcp, udp } th dport 53 meta mark & 0x0000ff00 == 0x00000000 jump %s', join(', ', gips.v6), 'mwan3_policy_' + gfw_policy));
+		}
+	}
+
+	if (index(rules_out, 'jump mwan3_isp_dns') < 0)
+		push(nft_lines, 'insert rule inet mwan3 mwan3_rules position 0 jump mwan3_isp_dns');
+
+	let tmp_nft = STATE_DIR + '/isp_dns.nft';
+	let fp = fs.open(tmp_nft, 'w');
+	if (fp) {
+		fp.write(join('\n', nft_lines) + '\n');
+		fp.close();
+		if (system('nft -f ' + shell_quote(tmp_nft) + ' 2>/dev/null') != 0)
+			log_msg('err', 'Failed to apply mwan3_isp_dns nft rules');
+		fs.unlink(tmp_nft);
+	}
+}
+
 /* Group mwan3 interfaces by option 'isp' (also strip _6 suffix if user tagged only v4 or both) */
 let isp_groups = {};
 
@@ -319,6 +421,9 @@ for (let isp in isps) {
 /* Ensure GFW zone is configured */
 if (length(gfw_zone) > 0 && length(gfw_dns) > 0)
 	update_unbound_zone('gfw', gfw_zone, gfw_port, join(' ', dedup_words([gfw_dns])));
+
+/* Ensure all grouped DNS IPs (both dynamic ISP DNS and manual/GFW DNS) exit via their dedicated ISP/VPN policy */
+sync_mwan3_dns_routes(isps, gfw_dns);
 
 if (ubus_conn)
 	ubus_conn.disconnect();
