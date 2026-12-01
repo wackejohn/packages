@@ -41,7 +41,7 @@ let family_name = (ARGV[0] == "6") ? "ipv6" : "ipv4";
 let table_id = +ARGV[1];
 let source_routing = +ARGV[2];
 
-let cur = uci.cursor(stat("/var/run/mwan3/config/mwan3") ? "/var/run/mwan3/config" : "/etc/config");
+let cur = uci.cursor(stat("/var/run/mwan3_config/mwan3") ? "/var/run/mwan3_config" : "/etc/config");
 cur.load("mwan3");
 
 let extra_table_set = {};

@@ -4,7 +4,7 @@
 import * as fs from 'fs';
 import * as uci from 'uci';
 
-const RUNTIME_DIR = '/var/run/mwan3/config';
+const RUNTIME_DIR = '/var/run/mwan3_config';
 const RUNTIME_FILE = RUNTIME_DIR + '/mwan3';
 const ETC_FILE = '/etc/config/mwan3';
 

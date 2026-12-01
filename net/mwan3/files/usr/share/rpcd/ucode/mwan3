@@ -5,7 +5,7 @@ import { cursor } from 'uci';
 import * as rtnl from 'rtnl';
 
 function mwan3_cursor() {
-	return cursor(stat('/var/run/mwan3/config/mwan3') ? '/var/run/mwan3/config' : '/etc/config');
+	return cursor(stat('/var/run/mwan3_config/mwan3') ? '/var/run/mwan3_config' : '/etc/config');
 }
 
 const ubus = require('ubus').connect();

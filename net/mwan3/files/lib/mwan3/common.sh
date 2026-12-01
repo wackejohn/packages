@@ -457,7 +457,7 @@ mwan3_get_mwan3track_status()
 	esac
 }
 
-MWAN3_RUNTIME_CONF_DIR="/var/run/mwan3/config"
+MWAN3_RUNTIME_CONF_DIR="/var/run/mwan3_config"
 
 mwan3_config_load()
 {
