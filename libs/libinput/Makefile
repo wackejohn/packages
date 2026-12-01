@@ -25,7 +25,7 @@ define Package/libinput
   CATEGORY:=Libraries
   TITLE:=a library to handle input devices
   URL:=https://freedesktop.org/wiki/Software/libinput/
-  DEPENDS:=+libevdev +mtdev +libudev +libwacom
+  DEPENDS:=+libevdev +mtdev +libudev +libwacom +liblua5.4
 endef
 
 define Package/libinput/description
@@ -42,6 +42,7 @@ MESON_ARGS += \
 	-Ddebug-gui=false \
 	-Dtests=false \
 	-Dzshcompletiondir=no \
+	-Dlua-plugins=enabled \
 	-Db_lundef=false
 
 define Build/InstallDev

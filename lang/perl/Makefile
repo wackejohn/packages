@@ -76,12 +76,12 @@ endef
 
 # Static host perl
 define Host/Configure
-	( cd $(HOST_BUILD_DIR); ./Configure -der -Uusedl -Duserelocatableinc -Dprefix=$(HOST_PERL_PREFIX) $(if $(CONFIG_PERL_THREADS),-Dusethreads,))
+	( cd $(HOST_BUILD_DIR); rm -f config.sh Policy.sh; ./Configure -de -Uusedl -Duserelocatableinc -Dprefix=$(HOST_PERL_PREFIX) -Dinstallbin=$(HOST_PERL_PREFIX)/bin $(if $(CONFIG_PERL_THREADS),-Dusethreads,))
 endef
 
 define Host/Install
-	( cd $(HOST_BUILD_DIR); ./miniperl installperl )
 	$(INSTALL_DIR) $(HOST_PERL_PREFIX)/bin/
+	( cd $(HOST_BUILD_DIR); ./miniperl installperl )
 	$(CP) $(HOST_BUILD_DIR)/generate_uudmap $(HOST_PERL_PREFIX)/bin/
 	
 	# Link any possibly installed static extension in
