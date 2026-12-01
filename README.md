@@ -1,6 +1,6 @@
-# OpenWrt Packages (`mine` 分支)
+# OpenWrt Packages (`wacke` 分支)
 
-基于 OpenWrt 官方 `packages` feed 的个人定制分支（`master` 分支保持与官方同步，`mine` 分支包含个人定制与扩展软件包）。
+基于 OpenWrt 官方 `packages` feed 的个人定制分支（`master` 分支保持与官方同步，`wacke` 分支包含个人定制与扩展软件包）。
 
 ## 核心定制
 
