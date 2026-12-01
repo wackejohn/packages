@@ -51,7 +51,7 @@ function log_msg(level, msg) {
 
 function load_config() {
 
-	let cur = uci.cursor();
+	let cur = uci.cursor(stat("/var/run/mwan3/config/mwan3") ? "/var/run/mwan3/config" : "/etc/config");
 	cur.load("mwan3");
 
 	// Verbose logging gate

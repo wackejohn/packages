@@ -457,11 +457,28 @@ mwan3_get_mwan3track_status()
 	esac
 }
 
+MWAN3_RUNTIME_CONF_DIR="/var/run/mwan3/config"
+
+mwan3_config_load()
+{
+	if [ -x /lib/mwan3/mwan3-expand-dualstack.uc ]; then
+		if [ ! -f "$MWAN3_RUNTIME_CONF_DIR/mwan3" ] || [ /etc/config/mwan3 -nt "$MWAN3_RUNTIME_CONF_DIR/mwan3" ]; then
+			/lib/mwan3/mwan3-expand-dualstack.uc compile >/dev/null 2>&1
+		fi
+	fi
+	if [ -f "$MWAN3_RUNTIME_CONF_DIR/mwan3" ]; then
+		local UCI_CONFIG_DIR="$MWAN3_RUNTIME_CONF_DIR"
+		config_load mwan3
+	else
+		config_load mwan3
+	fi
+}
+
 mwan3_init()
 {
 	local bitcnt mmdefault source_routing
 
-	config_load mwan3
+	mwan3_config_load
 	config_get_bool MWAN3_VERBOSE_LOGGING globals verbose_logging 0
 
 	[ -d $MWAN3_STATUS_DIR ] || { mkdir -m 0700 $MWAN3_STATUS_DIR && mkdir -m 0700 $MWAN3_STATUS_DIR/iface_state; }

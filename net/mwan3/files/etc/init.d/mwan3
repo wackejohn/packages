@@ -35,6 +35,7 @@ start_tracker() {
 start_service() {
 	local enabled hotplug_pids
 
+	[ -x /lib/mwan3/mwan3-expand-dualstack.uc ] && /lib/mwan3/mwan3-expand-dualstack.uc compile
 	mwan3_init
 
 	local _any_enabled=0
@@ -208,6 +209,7 @@ stop_service() {
 }
 
 reload_service() {
+	[ -x /lib/mwan3/mwan3-expand-dualstack.uc ] && /lib/mwan3/mwan3-expand-dualstack.uc compile
 	mwan3_init
 
 	# The nft table is created only by the skeleton load in start_service,

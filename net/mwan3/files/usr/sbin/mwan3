@@ -65,7 +65,7 @@ ifup() {
 
 interfaces()
 {
-	config_load mwan3
+	mwan3_config_load
 
 	echo "Interface status:"
 	config_foreach mwan3_report_iface_status interface

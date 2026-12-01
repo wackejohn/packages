@@ -373,7 +373,7 @@ main() {
 		fi
 		if [ "${IFUP_EVENT}" -eq 1 ]; then
 			LOG debug "Register ifup event on interface ${INTERFACE} (${DEVICE})"
-			config_load mwan3
+			mwan3_config_load
 			mwan3_load_track_ips
 			firstconnect
 			IFUP_EVENT=0
@@ -381,7 +381,7 @@ main() {
 		fi
 		if [ "${RELOAD_EVENT}" -eq 1 ]; then
 			LOG debug "Processing configuration reload for interface ${INTERFACE}"
-			config_load mwan3
+			mwan3_config_load
 			load_tracking_config
 			mwan3_load_track_ips
 			if [ $score -gt $((down + up)) ]; then
@@ -590,14 +590,14 @@ main() {
 		fi
 		if [ "${IFUP_EVENT}" -eq 1 ]; then
 			LOG debug "Register ifup event on interface ${INTERFACE} (${DEVICE})"
-			config_load mwan3
+			mwan3_config_load
 			mwan3_load_track_ips
 			firstconnect
 			IFUP_EVENT=0
 		fi
 		if [ "${RELOAD_EVENT}" -eq 1 ]; then
 			LOG debug "Processing configuration reload for interface ${INTERFACE}"
-			config_load mwan3
+			mwan3_config_load
 			load_tracking_config
 			mwan3_load_track_ips
 			if [ $score -gt $((down + up)) ]; then

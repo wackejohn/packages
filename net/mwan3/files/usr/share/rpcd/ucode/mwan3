@@ -1,8 +1,12 @@
 'use strict';
 
-import { popen, readfile, glob } from 'fs';
+import { popen, readfile, glob, stat } from 'fs';
 import { cursor } from 'uci';
 import * as rtnl from 'rtnl';
+
+function mwan3_cursor() {
+	return cursor(stat('/var/run/mwan3/config/mwan3') ? '/var/run/mwan3/config' : '/etc/config');
+}
 
 const ubus = require('ubus').connect();
 
@@ -250,7 +254,7 @@ function nslookup_resolve(host, type) {
 }
 
 function routing_health() {
-	const uci = cursor();
+	const uci = mwan3_cursor();
 	const mmx_mask = int(uci.get('mwan3', 'globals', 'mmx_mask')) || 0x3F00;
 	let bitcnt = 0;
 	for (let m = mmx_mask; m; m >>= 1) bitcnt += m & 1;
@@ -438,7 +442,7 @@ function get_connected_ips(version) {
 }
 
 function get_policies(version) {
-	const uci = cursor();
+	const uci = mwan3_cursor();
 	const family_filter = (version == '6') ? 'ipv6' : 'ipv4';
 
 	// Build interface family map: iface_name -> 'ipv4'/'ipv6'
@@ -529,7 +533,7 @@ function get_policies(version) {
 }
 
 function interfaces_status(request) {
-	const uci = cursor();
+	const uci = mwan3_cursor();
 	const procd = ubus.call('service', 'list', { 'name': 'mwan3' })?.mwan3?.instances;
 	const interfaces = {};
 	uci.foreach('mwan3', 'interface', intf => {
@@ -736,7 +740,7 @@ const methods = {
 			let rc = proc.close();
 			if (rc != 0) return { error: rtrim(out, '\n') || 'nft flush failed' };
 
-			const uci = cursor();
+			const uci = mwan3_cursor();
 			let cfg = null;
 			uci.foreach('mwan3', 'ipset', function(s) {
 				if (s.name == setname) {
@@ -783,7 +787,7 @@ const methods = {
 			if (!setname || !match(setname, /^[a-zA-Z0-9_-]+$/))
 				return { error: 'invalid set name' };
 
-			const uci = cursor();
+			const uci = mwan3_cursor();
 			let cfg = null;
 			uci.foreach('mwan3', 'ipset', function(s) {
 				if (s.name == setname) {

@@ -436,7 +436,7 @@ mwan3_write_dnsmasq_fragments()
 		mkdir -p "$confdir"
 
 		(
-			config_load mwan3
+			mwan3_config_load
 			_mapfile="${MWAN3_STATUS_DIR}/dnsmasq-nftset-map.${cfg:-default}.$$"
 			: > "$_mapfile"
 			config_foreach _wdf_collect_mappings ipset "$_mapfile"
@@ -465,7 +465,7 @@ mwan3_write_dnsmasq_fragments()
 	# Restore mwan3 config context: config_load dhcp above replaces it,
 	# and callers (start_service) still need to iterate mwan3 sections.
 
-	config_load mwan3
+	mwan3_config_load
 
 	# restart (not reload) so dnsmasq re-reads the confdir and picks up new
 	# nftset directives. At boot, dnsmasq hasn't started yet (START=60 > mwan3
@@ -2024,7 +2024,7 @@ mwan3_ifup()
 			echo 'Please execute "/etc/init.d/mwan3 start" first.'
 			exit 1
 		}
-		config_load mwan3
+		mwan3_config_load
 	fi
 	mwan3_get_true_iface true_iface $interface
 	status=$(ubus -S call network.interface.$true_iface status)

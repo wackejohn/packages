@@ -4,6 +4,7 @@
 import * as rtnl from "rtnl";
 import * as uci from "uci";
 import * as ubus from "ubus";
+import { stat } from "fs";
 import { log_open, log_msg } from 'mwan3.common';
 
 const RTM_GETROUTE = rtnl.const.RTM_GETROUTE;
@@ -40,7 +41,7 @@ let family_name = (ARGV[0] == "6") ? "ipv6" : "ipv4";
 let table_id = +ARGV[1];
 let source_routing = +ARGV[2];
 
-let cur = uci.cursor();
+let cur = uci.cursor(stat("/var/run/mwan3/config/mwan3") ? "/var/run/mwan3/config" : "/etc/config");
 cur.load("mwan3");
 
 let extra_table_set = {};

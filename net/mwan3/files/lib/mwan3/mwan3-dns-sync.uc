@@ -54,8 +54,9 @@ if (!lock_fp || !lock_fp.lock('x')) {
 
 fs.mkdir(STATE_DIR);
 
+let mwan3_ctx = uci.cursor(fs.stat('/var/run/mwan3/config/mwan3') ? '/var/run/mwan3/config' : '/etc/config');
 let ctx = uci.cursor();
-let cfg = ctx.get_all('mwan3');
+let cfg = mwan3_ctx.get_all('mwan3');
 if (!cfg)
 	exit(0);
 

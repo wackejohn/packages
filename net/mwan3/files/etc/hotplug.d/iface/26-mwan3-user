@@ -12,7 +12,7 @@
 		exit 0
 	}
 
-	config_load mwan3
+	mwan3_config_load
 
 	config_get_bool enabled "$INTERFACE" enabled 0
 	[ "${enabled}" -eq 1 ] || {
