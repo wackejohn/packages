@@ -74,6 +74,7 @@ define Package/default-settings/install
 	$(INSTALL_DATA) ./files/unicom.txt $(1)/etc/mwan3nftset/unicom.txt
 	$(INSTALL_DATA) ./files/unicom6.txt $(1)/etc/mwan3nftset/unicom6.txt
 	$(INSTALL_DATA) ./files/telegram.txt $(1)/etc/mwan3nftset/telegram.txt
+	$(INSTALL_DATA) ./files/telegram6.txt $(1)/etc/mwan3nftset/telegram6.txt
 	$(INSTALL_DATA) ./files/cernet.txt $(1)/etc/mwan3ipset/cernet.txt
 	$(INSTALL_DATA) ./files/cernet6.txt $(1)/etc/mwan3ipset/cernet6.txt
 	$(INSTALL_DATA) ./files/china.txt $(1)/etc/mwan3ipset/china.txt
@@ -93,6 +94,7 @@ define Package/default-settings/install
 	$(INSTALL_DATA) ./files/unicom.txt $(1)/etc/mwan3ipset/unicom.txt
 	$(INSTALL_DATA) ./files/unicom6.txt $(1)/etc/mwan3ipset/unicom6.txt
 	$(INSTALL_DATA) ./files/telegram.txt $(1)/etc/mwan3ipset/telegram.txt
+	$(INSTALL_DATA) ./files/telegram6.txt $(1)/etc/mwan3ipset/telegram6.txt
 	$(INSTALL_BIN) ./files/DenyPwdHack.sh $(1)/usr/bin/DenyPwdHack.sh
 	$(INSTALL_BIN) ./files/genipset.sh $(1)/usr/bin/genipset.sh
 	$(INSTALL_BIN) ./files/genipset_ipv6.sh $(1)/usr/bin/genipset_ipv6.sh
