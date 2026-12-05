@@ -52,6 +52,7 @@ endef
 define Package/mwan3/conffiles
 /etc/config/mwan3
 /etc/mwan3.user
+/etc/mwan3nftset/
 endef
 
 define Package/mwan3/preinst
