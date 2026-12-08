@@ -1442,7 +1442,7 @@ f_nftinit() {
 #
 f_down() {
 	local log_inbound log_outbound start_ts end_ts tmp_raw tmp_load tmp_file split_file chain_json handles handle etag_rc etag_cnt nft_cnt nft_setcnt tmp_allow feed_name
-	local expr cnt_set cnt_dl restore_rc feed_direction feed_policy feed_rc feed_comp feed_target feed_dport chain flag tmp_flush tmp_nft dedup_key dedup_file
+	local expr cnt_set cnt_dl restore_rc remote_rc allow_url feed_direction feed_policy feed_rc feed_comp feed_target feed_dport chain flag tmp_flush tmp_nft dedup_key dedup_file
 	local tmp_split tmp_proto tmp_port asn country feed="${1}" feed_ipv="${2}" feed_url="${3}" feed_rule="${4}" feed_chain="${5}" feed_flag="${6}"
 
 	# get feed start timestamp and prepare temporary file names based on feed name and type
@@ -1582,10 +1582,10 @@ f_down() {
 		} >"${tmp_flush}"
 	fi
 
-	# restore local backups
+	# restore local backups, the remote allowlist part is handled separately below
 	#
-	if [ "${feed%%.*}" != "blocklist" ] && [ "${feed%.*}" != "allowlist.local" ]; then
-		if [ -n "${ban_etagparm}" ] && [ "${ban_action}" = "reload" ] && [ "${feed_url}" != "local" ] && [ "${feed%%.*}" != "allowlist" ]; then
+	if [ "${feed%%.*}" != "blocklist" ] && [ "${feed%%.*}" != "allowlist" ]; then
+		if [ -n "${ban_etagparm}" ] && [ "${ban_action}" = "reload" ] && [ "${feed_url}" != "local" ]; then
 			etag_rc="0"
 			case "${feed%%.*}" in
 			"country")
@@ -1627,18 +1627,9 @@ f_down() {
 			esac
 		fi
 		if [ "${etag_rc}" = "0" ] || [ "${ban_action}" != "reload" ] || [ "${feed_url}" = "local" ]; then
-			if [ "${feed%.*}" = "allowlist" ]; then
-
-				if [ ! -f "${tmp_allow}" ]; then
-					f_restore "allowlist" "-" "${tmp_allow}" "${etag_rc}"
-					restore_rc="${?}"
-					feed_rc="${restore_rc}"
-				fi
-			else
-				f_restore "${feed}" "${feed_url}" "${tmp_load}" "${etag_rc}"
-				restore_rc="${?}"
-				feed_rc="${restore_rc}"
-			fi
+			f_restore "${feed}" "${feed_url}" "${tmp_load}" "${etag_rc}"
+			restore_rc="${?}"
+			feed_rc="${restore_rc}"
 		fi
 	fi
 
@@ -1650,29 +1641,37 @@ f_down() {
 	fi
 
 	# prepare local/remote allowlist
+	# the local allowlist is always read as is, only the remote part is backed up and restored
 	#
 	if [ "${feed%.*}" = "allowlist" ] && [ ! -f "${tmp_allow}" ]; then
 		"${ban_catcmd}" "${ban_allowlist}" 2>>"${ban_errorlog}" >"${tmp_allow}"
 		feed_rc="${?}"
-		for feed_url in ${ban_allowurl}; do
-			if "${ban_fetchcmd}" ${ban_fetchparm} "${tmp_load}" "${feed_url}" 2>>"${ban_errorlog}"; then
-				if [ -s "${tmp_load}" ]; then
-					"${ban_catcmd}" "${tmp_load}" 2>>"${ban_errorlog}" >>"${tmp_allow}"
-					feed_rc="${?}"
+		"${ban_rmcmd}" -f "${ban_backupdir}/banIP.allowlist.gz"
+		if [ -n "${ban_allowurl}" ]; then
+			if [ "${ban_action}" = "reload" ] || ! f_restore "allowlist.remote" "-" "${tmp_allow}.remote"; then
+				remote_rc="0"
+				: >"${tmp_allow}.remote"
+				for allow_url in ${ban_allowurl}; do
+					if "${ban_fetchcmd}" ${ban_fetchparm} "${tmp_load}" "${allow_url}" 2>>"${ban_errorlog}"; then
+						[ -s "${tmp_load}" ] && "${ban_catcmd}" "${tmp_load}" 2>>"${ban_errorlog}" >>"${tmp_allow}.remote"
+					else
+						f_log "info" "download for remote allowlist '${allow_url}' failed"
+						remote_rc="4"
+						break
+					fi
+				done
+				if [ "${remote_rc}" = "0" ]; then
+					f_backup "allowlist.remote" "${tmp_allow}.remote" ||
+						"${ban_rmcmd}" -f "${ban_backupdir}/banIP.allowlist.remote.gz"
+				else
+					f_restore "allowlist.remote" "-" "${tmp_allow}.remote" "${remote_rc}"
 				fi
-			else
-				f_log "info" "download for feed '${feed%.*}' failed"
-				feed_rc="4"
-				break
 			fi
-		done
-
-		if [ "${feed_rc}" = "0" ]; then
-			f_backup "allowlist" "${tmp_allow}"
-		elif [ -z "${restore_rc}" ] && [ "${feed_rc}" != "0" ]; then
-			f_restore "allowlist" "-" "${tmp_allow}" "${feed_rc}"
+			"${ban_catcmd}" "${tmp_allow}.remote" 2>>"${ban_errorlog}" >>"${tmp_allow}"
+			"${ban_rmcmd}" -f "${tmp_allow}.remote" "${tmp_load}"
+		else
+			"${ban_rmcmd}" -f "${ban_backupdir}/banIP.allowlist.remote.gz"
 		fi
-		feed_rc="${?}"
 	fi
 
 	# handle local feeds
@@ -3011,7 +3010,7 @@ f_exit() {
 f_monitor() {
 	local nft_expiry ip proto rdap_log rdap_rc rdap_start rdap_end rdap_range rdap_regex rdap_country rdap_nic rdap_info log_type allow_v4 allow_v6 block_v4 block_v6
 	local file cache_ts date_stamp time_now time_elapsed cache_interval rdap_interval rdap_tsfile rdap_lock rdap_jobs
-	local rdap_ts block_cache block_cache_limit block_cache_cnt monitor_set
+	local rdap_ts block_cache block_cache_limit block_cache_cnt monitor_set rs us term_map term_rec term_pat term_cnt term_err term_rc
 
 	# intervals for periodic cache refresh and RDAP queries
 	#
@@ -3034,6 +3033,39 @@ f_monitor() {
 		log_type="tail"
 	elif [ -x "${ban_logreadcmd}" ] && [ "${ban_logreadcmd##*/}" = "logread" ]; then
 		log_type="logread"
+	fi
+
+	# validate the log terms, 'logread -e' silently drops its filter if the combined regex can't be compiled,
+	# terms matching an empty line (e.g. '.*' or 'a\|') would pass every log line, back-references get renumbered in the combined regex
+	#
+	if [ -n "${ban_logterm_map}" ]; then
+		rs="$(printf '\036')"
+		us="$(printf '\037')"
+		term_map="${ban_logterm_map}"
+		term_cnt="0"
+		ban_logterm=""
+		ban_logterm_map=""
+		while [ -n "${term_map}" ]; do
+			term_rec="${term_map%%"${rs}"*}"
+			term_map="${term_map#*"${rs}"}"
+			term_pat="${term_rec#*"${us}"}"
+			term_cnt="$((term_cnt + 1))"
+			term_err="$(printf '\n' | "${ban_grepcmd}" -q -e "${term_pat}" 2>&1)"
+			term_rc="${?}"
+			if [ -n "${term_err}" ]; then
+				f_log "info" "skip invalid log term #${term_cnt} '${term_pat}'"
+				continue
+			elif [ "${term_rc}" = "0" ]; then
+				f_log "info" "skip log term #${term_cnt} '${term_pat}', it matches an empty line"
+				continue
+			fi
+			if printf '%s' "${term_pat}" | "${ban_grepcmd}" -qE '(^|[^\\])(\\\\)*\\[1-9]'; then
+				f_log "info" "skip log term #${term_cnt} '${term_pat}', back-references are not supported"
+				continue
+			fi
+			ban_logterm="${ban_logterm:+${ban_logterm}\\|}${term_pat}"
+			ban_logterm_map="${ban_logterm_map}${term_rec}${rs}"
+		done
 	fi
 
 	# start log monitoring
@@ -3129,6 +3161,71 @@ f_monitor() {
 				return res
 			}
 			function anchor_for(line, k) { for (k = 1; k <= nterm; k++) if (line ~ pat[k]) return anc[k]; return "last" }
+			# translate a log term (POSIX BRE incl. the \| \+ \? extensions, as used by logread/grep -e)
+			# into a gawk ERE, returns "" for back-references and unterminated bracket expressions,
+			# both are already rejected by the log term validation
+			#
+			function bre2ere(b, e, i, j, k, n, c, d, st) {
+				e = ""
+				n = length(b)
+				i = 1
+				st = 1
+				while (i <= n) {
+					c = substr(b, i, 1)
+					if (c == "[") {
+						j = i + 1
+						if (substr(b, j, 1) == "^") j++
+						if (substr(b, j, 1) == "]") j++
+						while (j <= n && substr(b, j, 1) != "]") {
+							d = substr(b, j + 1, 1)
+							if (substr(b, j, 1) == "[" && d != "" && index(":.=", d)) {
+								k = index(substr(b, j + 2), d "]")
+								j = k ? j + k + 3 : n + 1
+							} else {
+								j++
+							}
+						}
+						if (j > n) return ""
+						d = substr(b, i, j - i + 1)
+						gsub(/\\/, "\\\\", d)
+						e = e d
+						i = j + 1
+						st = 0
+						continue
+					}
+					if (c == "\\") {
+						d = substr(b, i + 1, 1)
+						if (d == "" || d ~ /[1-9]/) return ""
+						if (index("(){}|+?", d)) {
+							e = e d
+							st = (d == "(" || d == "|")
+						} else {
+							e = e c d
+							st = 0
+						}
+						i += 2
+						continue
+					}
+					if (c == "^") {
+						e = e (st ? "^" : "\\^")
+						i++
+						continue
+					}
+					if (c == "*" && st) {
+						e = e "\\*"
+					} else if (c == "$") {
+						d = substr(b, i + 1, 2)
+						e = e ((i == n || d == "\\)" || d == "\\|") ? "$" : "\\$")
+					} else if (index("+?|{}()", c)) {
+						e = e "\\" c
+					} else {
+						e = e c
+					}
+					st = 0
+					i++
+				}
+				return e
+			}
 			BEGIN {
 				unique = 0
 				map = ENVIRON["ban_logterm_map"]
@@ -3138,9 +3235,11 @@ f_monitor() {
 				for (i = 1; i <= n; i++) {
 					if (recs[i] == "") continue
 					split(recs[i], f, "\037")
+					ere = bre2ere(f[2])
+					if (ere == "") continue
 					nterm++
 					anc[nterm] = f[1]
-					pat[nterm] = f[2]
+					pat[nterm] = ere
 					if (f[1] != "last") all_last = 0
 				}
 			}
@@ -3251,6 +3350,14 @@ f_monitor() {
 						f_log "debug" "f_monitor ::: refreshed local monitor cache at ${date_stamp}"
 					fi
 					block_cache="${block_cache} ${ip} "
+
+					# flush the conntrack entries of this IP, the established/related shortcut keeps running sessions alive otherwise.
+					#
+					case "${ip}" in
+					*.* | *:*)
+						printf '%s\n' "${ip}" 2>/dev/null >"/proc/net/nf_conntrack"
+						;;
+					esac
 					f_log "info" "add IP '${ip}' (cnt: ${ban_logcount}, expiry: ${ban_nftexpiry:-"0"}) to blocklist${proto} Set"
 				else
 					f_log "info" "failed to add IP '${ip}' to blocklist${proto} Set with rc '${?}'"
@@ -3417,5 +3524,13 @@ fi
 if [ -n "${ban_action}" ] && [ "${ban_action}" != "stop" ]; then
 	[ ! -d "/etc/banip" ] && f_log "err" "no banIP config directory"
 	[ ! -r "/etc/config/banip" ] && f_log "err" "no banIP config"
-	[ "$(uci_get banip global ban_enabled)" = "0" ] && f_log "err" "banIP is disabled"
+	if [ "$(uci_get banip global ban_enabled)" = "0" ]; then
+		"${ban_nftcmd}" delete table inet banIP >/dev/null 2>&1
+		[ -s "${ban_rtfile}" ] && f_genstatus "disabled"
+		f_log "info" "banIP is currently disabled, please set the config option 'ban_enabled' to '1' to use this service"
+		f_rmdir "${ban_tmpdir}"
+		f_rmpid
+		"${ban_rmcmd}" -rf "${ban_lock}"
+		exit 0
+	fi
 fi
