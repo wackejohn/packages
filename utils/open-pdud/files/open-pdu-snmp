@@ -1,0 +1,23 @@
+#!/bin/sh
+# open-pdu-snmp - Net-SNMP extend script exposing live PDU telemetry
+# Usage in snmpd: extend open_pdu /usr/libexec/open-pdu-snmp [summary|json]
+
+MODE="${1:-summary}"
+RAW="$(ubus call open_pdu status 2>/dev/null)"
+[ -n "$RAW" ] || { echo "ERROR: open-pdud unavailable"; exit 1; }
+
+if [ "$MODE" = "json" ]; then
+	echo "$RAW" | tr -d '\n\t'
+	exit 0
+fi
+
+. /usr/share/libubox/jshn.sh
+json_load "$RAW"
+json_select summary
+json_get_var v voltage
+json_get_var c total_current
+json_get_var p total_power
+json_get_var e total_energy
+json_get_var f freq
+json_get_var al alarm
+echo "voltage=${v:-0} current=${c:-0} power=${p:-0} energy=${e:-0} freq=${f:-0} alarm=${al:-0}"

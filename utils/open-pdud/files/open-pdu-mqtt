@@ -1,0 +1,136 @@
+#!/bin/sh
+# open-pdu-mqtt - Lightweight MQTT + Home Assistant Discovery bridge for open-pdud
+
+. /usr/share/libubox/jshn.sh
+
+HOST="$(uci -q get open_pdu.mqtt.host)"
+PORT="$(uci -q get open_pdu.mqtt.port || echo 1883)"
+USER="$(uci -q get open_pdu.mqtt.username)"
+PASS="$(uci -q get open_pdu.mqtt.password)"
+PREFIX="$(uci -q get open_pdu.mqtt.topic_prefix || echo openwrt/pdu)"
+INTERVAL="$(uci -q get open_pdu.mqtt.interval || echo 5)"
+HA_DISC="$(uci -q get open_pdu.mqtt.ha_discovery || echo 1)"
+DEV_ID="$(uci -q get system.@system[0].hostname || echo openwrt_pdu | tr '[:upper:] -' '[:lower:]__')"
+
+[ -n "$HOST" ] || { logger -t open-pdu-mqtt "MQTT host not configured"; exit 0; }
+command -v mosquitto_pub >/dev/null 2>&1 || { logger -t open-pdu-mqtt "mosquitto_pub not installed"; exit 1; }
+
+MQTT_AUTH=""
+[ -n "$USER" ] && MQTT_AUTH="-u $USER"
+[ -n "$PASS" ] && MQTT_AUTH="$MQTT_AUTH -P $PASS"
+
+pub() {
+	local topic="$1" payload="$2" retain="$3"
+	if [ "$retain" = "1" ]; then
+		mosquitto_pub -h "$HOST" -p "$PORT" $MQTT_AUTH -t "$topic" -m "$payload" -r 2>/dev/null
+	else
+		mosquitto_pub -h "$HOST" -p "$PORT" $MQTT_AUTH -t "$topic" -m "$payload" 2>/dev/null
+	fi
+}
+
+publish_ha_discovery() {
+	local raw="$1"
+	local dev="\"device\":{\"identifiers\":[\"$DEV_ID\"],\"name\":\"Smart PDU ($DEV_ID)\",\"manufacturer\":\"Yespeed\",\"model\":\"YS-NT6835\"}"
+
+	pub "homeassistant/sensor/${DEV_ID}_power/config" "{\"name\":\"PDU Total Power\",\"uniq_id\":\"${DEV_ID}_power\",\"stat_t\":\"${PREFIX}/state\",\"val_tpl\":\"{{ value_json.summary.total_power | round(1) }}\",\"unit_of_meas\":\"W\",\"dev_cla\":\"power\",$dev}" 1
+	pub "homeassistant/sensor/${DEV_ID}_voltage/config" "{\"name\":\"PDU Voltage\",\"uniq_id\":\"${DEV_ID}_voltage\",\"stat_t\":\"${PREFIX}/state\",\"val_tpl\":\"{{ value_json.summary.voltage | round(1) }}\",\"unit_of_meas\":\"V\",\"dev_cla\":\"voltage\",$dev}" 1
+	pub "homeassistant/sensor/${DEV_ID}_current/config" "{\"name\":\"PDU Total Current\",\"uniq_id\":\"${DEV_ID}_current\",\"stat_t\":\"${PREFIX}/state\",\"val_tpl\":\"{{ value_json.summary.total_current | round(1) }}\",\"unit_of_meas\":\"A\",\"dev_cla\":\"current\",$dev}" 1
+	pub "homeassistant/sensor/${DEV_ID}_energy/config" "{\"name\":\"PDU Total Energy\",\"uniq_id\":\"${DEV_ID}_energy\",\"stat_t\":\"${PREFIX}/state\",\"val_tpl\":\"{{ value_json.summary.total_energy | round(2) }}\",\"unit_of_meas\":\"kWh\",\"dev_cla\":\"energy\",\"stat_cla\":\"total_increasing\",$dev}" 1
+
+	json_load "$raw"
+	json_select boards || return
+	local bi=1
+	while json_is_a "$bi" object; do
+		json_select "$bi"
+		json_get_var slave slave
+		if json_select outlets; then
+			local oi=1
+			while json_is_a "$oi" object; do
+				json_select "$oi"
+				json_get_var line line
+				json_get_var gid global_id
+				json_get_var oname name
+				pub "homeassistant/switch/${DEV_ID}_o${gid}/config" \
+					"{\"name\":\"#${gid} ${oname}\",\"uniq_id\":\"${DEV_ID}_o${gid}\",\"stat_t\":\"${PREFIX}/outlet/${slave}/${line}/state\",\"cmd_t\":\"${PREFIX}/outlet/${slave}/${line}/set\",\"pl_on\":\"ON\",\"pl_off\":\"OFF\",$dev}" 1
+				pub "homeassistant/sensor/${DEV_ID}_o${gid}_pwr/config" \
+					"{\"name\":\"#${gid} ${oname} Power\",\"uniq_id\":\"${DEV_ID}_o${gid}_pwr\",\"stat_t\":\"${PREFIX}/outlet/${slave}/${line}/power\",\"unit_of_meas\":\"W\",\"dev_cla\":\"power\",$dev}" 1
+				json_select ..
+				oi=$((oi + 1))
+			done
+			json_select ..
+		fi
+		json_select ..
+		bi=$((bi + 1))
+	done
+}
+
+# Background subscriber for bidirectional MQTT control
+(
+	while true; do
+		mosquitto_sub -h "$HOST" -p "$PORT" $MQTT_AUTH -v \
+			-t "${PREFIX}/outlet/+/+/set" \
+			-t "${PREFIX}/all/set" 2>/dev/null | while read -r topic payload; do
+			case "$topic" in
+				"${PREFIX}/all/set")
+					[ "$payload" = "ON" -o "$payload" = "1" ] && ubus call open_pdu set_all '{"state":1}' >/dev/null 2>&1
+					[ "$payload" = "OFF" -o "$payload" = "0" ] && ubus call open_pdu set_all '{"state":0}' >/dev/null 2>&1
+					;;
+				"${PREFIX}/outlet/"*"/set")
+					rest="${topic#${PREFIX}/outlet/}"
+					sl="${rest%%/*}"
+					rest="${rest#*/}"
+					ln="${rest%%/*}"
+					act="$(echo "$payload" | tr '[:upper:]' '[:lower:]')"
+					case "$act" in
+						on|1) act="on" ;;
+						off|0) act="off" ;;
+						reset|delay_on|delay_off|delay_reset|cancel) ;;
+						*) continue ;;
+					esac
+					ubus call open_pdu outlet_action "{\"slave\":$sl,\"line\":$ln,\"action\":\"$act\"}" >/dev/null 2>&1
+					;;
+			esac
+		done
+		sleep 5
+	done
+) &
+SUB_PID=$!
+trap "kill $SUB_PID 2>/dev/null; exit 0" TERM INT
+
+DISC_DONE=0
+while true; do
+	RAW="$(ubus call open_pdu status 2>/dev/null)"
+	if [ -n "$RAW" ]; then
+		pub "${PREFIX}/state" "$RAW" 0
+		if [ "$HA_DISC" = "1" ] && [ "$DISC_DONE" = "0" ]; then
+			publish_ha_discovery "$RAW"
+			DISC_DONE=1
+		fi
+		json_load "$RAW"
+		if json_select boards; then
+			bi=1
+			while json_is_a "$bi" object; do
+				json_select "$bi"
+				json_get_var slave slave
+				if json_select outlets; then
+					oi=1
+					while json_is_a "$oi" object; do
+						json_select "$oi"
+						json_get_var line line
+						json_get_var st state
+						json_get_var pwr power
+						[ "$st" = "1" ] && sstr="ON" || sstr="OFF"
+						pub "${PREFIX}/outlet/${slave}/${line}/state" "$sstr" 0
+						pub "${PREFIX}/outlet/${slave}/${line}/power" "$pwr" 0
+						json_select ..
+						oi=$((oi + 1))
+					done
+					json_select ..
+				fi
+				json_select ..
+				bi=$((bi + 1))
+			done
+		fi
+	fi
+	sleep "$INTERVAL"
+done

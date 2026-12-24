@@ -1,0 +1,53 @@
+#!/bin/sh
+# open-pdu-notify <event_type> <message>
+# Sends alerts via Webhook (Generic JSON / WeCom / DingTalk / Feishu / Telegram) and optional SNMP Trap.
+
+EVENT="${1:-alert}"
+MSG="${2:-Smart PDU Alert}"
+HOST="$(uci -q get system.@system[0].hostname || echo OpenWrt-PDU)"
+
+# 1. Webhook notification
+WH_EN="$(uci -q get open_pdu.webhook.enabled || echo 0)"
+if [ "$WH_EN" = "1" ]; then
+	WH_TYPE="$(uci -q get open_pdu.webhook.type || echo generic)"
+	WH_URL="$(uci -q get open_pdu.webhook.url)"
+	TG_TOKEN="$(uci -q get open_pdu.webhook.tg_token)"
+	TG_CHAT="$(uci -q get open_pdu.webhook.tg_chat_id)"
+
+	ESC_MSG="$(printf '%s' "[$HOST] $MSG" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+
+	if [ "$WH_TYPE" = "telegram" ] && [ -n "$TG_TOKEN" ] && [ -n "$TG_CHAT" ]; then
+		API_URL="${WH_URL:-https://api.telegram.org}/bot${TG_TOKEN}/sendMessage"
+		BODY="{\"chat_id\":\"$TG_CHAT\",\"text\":\"$ESC_MSG\"}"
+		curl -fsS --max-time 10 -H "Content-Type: application/json" -d "$BODY" "$API_URL" >/dev/null 2>&1 || \
+			logger -t open-pdu-notify "Telegram alert failed"
+	elif [ -n "$WH_URL" ]; then
+		case "$WH_TYPE" in
+			wecom|dingtalk)
+				BODY="{\"msgtype\":\"text\",\"text\":{\"content\":\"$ESC_MSG\"}}"
+				;;
+			feishu)
+				BODY="{\"msg_type\":\"text\",\"content\":{\"text\":\"$ESC_MSG\"}}"
+				;;
+			*)
+				BODY="{\"host\":\"$HOST\",\"event\":\"$EVENT\",\"message\":\"$ESC_MSG\",\"timestamp\":$(date +%s)}"
+				;;
+		esac
+		curl -fsS --max-time 10 -H "Content-Type: application/json" -d "$BODY" "$WH_URL" >/dev/null 2>&1 || \
+			logger -t open-pdu-notify "Webhook alert failed ($WH_TYPE)"
+	fi
+fi
+
+# 2. Optional SNMP Trap
+TRAP_EN="$(uci -q get open_pdu.snmp.trap_enabled || echo 0)"
+if [ "$TRAP_EN" = "1" ] && command -v snmptrap >/dev/null 2>&1; then
+	TRAP_HOST="$(uci -q get open_pdu.snmp.trap_host)"
+	TRAP_COMM="$(uci -q get open_pdu.snmp.community || echo public)"
+	if [ -n "$TRAP_HOST" ]; then
+		snmptrap -v 2c -c "$TRAP_COMM" "$TRAP_HOST" "" \
+			1.3.6.1.4.1.99999.1.0.1 \
+			1.3.6.1.4.1.99999.1.1 s "[$HOST] $MSG" >/dev/null 2>&1 || true
+	fi
+fi
+
+exit 0
