@@ -27,6 +27,7 @@ ban_mailtemplate="/etc/banip/banip.tpl"
 ban_pidfile="${ban_rundir}/banIP.pid"
 ban_rtfile="${ban_rundir}/banIP.runtime.json"
 ban_rdapfile="${ban_rundir}/banIP.rdap.json"
+ban_monfile="${ban_rundir}/banIP.monitor"
 ban_lock="${ban_rundir}/banIP.lock"
 ban_etaglock="${ban_rundir}/banIP.etag.lock"
 ban_deduplock="${ban_rundir}/banIP.deduplicate.lock"
@@ -322,21 +323,146 @@ f_log() {
 	fi
 }
 
+# validate a single value
+#
+f_chkval() {
+	local type="${1}" value="${2}"
+
+	case "${type}" in
+	"dev")
+		case "${value}" in
+		"" | -* | *[!A-Za-z0-9._@-]*)
+			return 1
+			;;
+		esac
+		;;
+	"feed")
+		case "${value}" in
+		"" | *[!a-z0-9_]*)
+			return 1
+			;;
+		esac
+		;;
+	"country")
+		case "${value}" in
+		[a-z][a-z]) ;;
+
+		*)
+			return 1
+			;;
+		esac
+		;;
+	"asn" | "uint")
+		case "${value}" in
+		"" | 0?* | *[!0-9]*)
+			return 1
+			;;
+		esac
+		[ "${#value}" -le "10" ] || return 1
+		;;
+	"sint")
+		case "${value#-}" in
+		"" | 0?* | *[!0-9]*)
+			return 1
+			;;
+		esac
+		[ "${#value}" -le "6" ] || return 1
+		;;
+	"loglevel")
+		case "${value}" in
+		"emerg" | "alert" | "crit" | "err" | "warn" | "notice" | "info" | "debug") ;;
+
+		*)
+			return 1
+			;;
+		esac
+		;;
+	"setpolicy")
+		case "${value}" in
+		"memory" | "performance") ;;
+
+		*)
+			return 1
+			;;
+		esac
+		;;
+	"blockpolicy")
+		case "${value}" in
+		"drop" | "reject") ;;
+
+		*)
+			return 1
+			;;
+		esac
+		;;
+	*)
+		return 1
+		;;
+	esac
+	return 0
+}
+
+# validate options, invalid values are removed (lists) or reset to the default (single values),
+# logged only by the main service run, not by the init script and the log monitor instance
+#
+f_chkopt() {
+	local option value values result log="0" default="${1}" type="${2}"
+
+	shift 2
+	[ -n "${ban_action}" ] && [ "${ban_action}" != "monitor" ] && log="1"
+	for option in "${@}"; do
+		eval "values=\"\${${option}}\""
+		if [ "${default}" = "list" ]; then
+			result=""
+			set -f
+			for value in ${values}; do
+				if f_chkval "${type}" "${value}"; then
+					result="${result}${value} "
+				else
+					[ "${log}" = "1" ] && f_log "info" "invalid value '${value}' in option '${option}' removed"
+				fi
+			done
+			set +f
+		else
+			result="${values}"
+			if ! f_chkval "${type}" "${values}"; then
+				[ "${log}" = "1" ] && f_log "info" "invalid value '${values}' in option '${option}' reset to '${default}'"
+				result="${default}"
+			fi
+		fi
+		eval "${option}=\"\${result}\""
+	done
+}
+
 # load config
 #
 f_conf() {
-	local rir ccode region country option value
+	local rir ccode region country option value ban_options
 
 	[ "${ban_confload}" = "1" ] && return 0
+
+	# documented UCI options, all other option names are ignored
+	#
+	ban_options=" ban_allowflag ban_allowlistonly ban_allowurl ban_asn ban_asnsplit ban_authkey ban_autoallowlist
+		ban_autoallowuplink ban_autoblocklist ban_autoblocksubnet ban_autodetect ban_backupdir ban_basedir ban_bcp38
+		ban_blockpolicy ban_cores ban_country ban_countrysplit ban_debug ban_deduplicate ban_dev ban_enabled
+		ban_errordir ban_feed ban_feedin ban_feedinout ban_feedout ban_feedreset ban_fetchcmd ban_fetchinsecure
+		ban_fetchretry ban_icmpburstlimit ban_icmplimit ban_ifv4 ban_ifv6 ban_logburstlimit
+		ban_logcount ban_loginbound ban_loglimit ban_logoutbound ban_logprerouting ban_logratelimit ban_logreadfile
+		ban_logterm ban_mailnotification ban_mailprofile ban_mailreceiver ban_mailsender ban_mailtopic ban_map
+		ban_monitorallowed ban_nftcount ban_nftexpiry ban_nftloglevel ban_nftpolicy ban_nftpriority ban_nftretry
+		ban_protov4 ban_protov6 ban_region ban_remotelog ban_remotetoken ban_reportdir ban_resolver ban_splitsize
+		ban_synburstlimit ban_synlimit ban_trigger ban_triggerdelay ban_udpburstlimit ban_udplimit ban_vlanallow
+		ban_vlanblock "
+	set -- ${ban_options}
+	ban_options="${*}"
 
 	config_cb() {
 		option_cb() {
 			local option="${1}"
 
-			case "${option}" in
-			*[!a-zA-Z0-9_]*) ;;
-
-			*)
+			case " ${ban_options} " in
+			*" ${option} "*)
 				[ -n "${2}" ] && eval "${option}=\"\${2}\""
 				;;
 			esac
@@ -344,9 +470,15 @@ f_conf() {
 		list_cb() {
 			local anchor pat option="${1}"
 
-			case "${option}" in
-			*[!a-zA-Z0-9_]*) ;;
+			case " ${ban_options} " in
+			*" ${option} "*) ;;
 
+			*)
+				return 0
+				;;
+			esac
+
+			case "${option}" in
 			"ban_logterm")
 				case "${2}" in
 				first:*)
@@ -384,6 +516,22 @@ f_conf() {
 			;;
 		esac
 	done
+
+	# validate options that are used in the nft ruleset
+	#
+	f_chkopt "list" "dev" ban_dev ban_vlanallow ban_vlanblock
+	f_chkopt "list" "feed" ban_feed ban_feedin ban_feedout ban_feedinout ban_feedreset
+	f_chkopt "list" "country" ban_country
+	f_chkopt "list" "asn" ban_asn
+	f_chkopt "-100" "sint" ban_nftpriority
+	f_chkopt "warn" "loglevel" ban_nftloglevel
+	f_chkopt "memory" "setpolicy" ban_nftpolicy
+	f_chkopt "drop" "blockpolicy" ban_blockpolicy
+	f_chkopt "10" "uint" ban_logratelimit
+	f_chkopt "5" "uint" ban_logburstlimit
+	f_chkopt "25" "uint" ban_icmplimit
+	f_chkopt "10" "uint" ban_synlimit
+	f_chkopt "100" "uint" ban_udplimit
 
 	# set default log daemon
 	#
@@ -632,7 +780,9 @@ f_chkip() {
 # get nft/monitor actuals
 #
 f_actual() {
-	local nft monitor ppid pids pid
+	local nft monitor pid ppid
+
+	f_conf
 
 	# a chain lookup avoids the element fetch of a full table listing
 	#
@@ -642,12 +792,13 @@ f_actual() {
 		nft="✘"
 	fi
 
+	# the log monitor counts as active if the log reader of its procd instance is running
+	#
 	monitor="✘"
-	ppid="$("${ban_catcmd}" "${ban_pidfile}" 2>>"${ban_errorlog}")"
-	if [ -n "${ppid}" ]; then
-		pids="${ppid} $("${ban_pgrepcmd}" -P "${ppid}" 2>>"${ban_errorlog}")"
-		for pid in ${pids}; do
-			if "${ban_pgrepcmd}" -f "${ban_logreadcmd##*/}" -P "${pid}" >/dev/null 2>&1; then
+	pid="$("${ban_ubuscmd}" -S call service list '{"name":"banip"}' 2>>"${ban_errorlog}" | "${ban_jsoncmd}" -ql1 -e '@.banip.instances["banip-monitor"].pid')"
+	if [ -n "${pid}" ]; then
+		for ppid in ${pid} $("${ban_pgrepcmd}" -P "${pid}" 2>>"${ban_errorlog}"); do
+			if "${ban_pgrepcmd}" -f "${ban_logreadcmd##*/}" -P "${ppid}" >/dev/null 2>&1; then
 				monitor="✔"
 				break
 			fi
@@ -664,7 +815,15 @@ f_getdl() {
 	# check if the configured fetch utility is available and has SSL support,
 	# if not try to find an alternative with SSL support or log an error if not found
 	#
-	ban_fetchcmd="$(command -v "${ban_fetchcmd}" 2>/dev/null)"
+	case "${ban_fetchcmd}" in
+	"" | "curl" | "wget" | "uclient-fetch") ;;
+
+	*)
+		f_log "info" "unsupported download utility '${ban_fetchcmd}', falling back to auto-detection"
+		ban_fetchcmd=""
+		;;
+	esac
+	[ -n "${ban_fetchcmd}" ] && ban_fetchcmd="$(command -v "${ban_fetchcmd}" 2>/dev/null)"
 	if [ -z "${ban_fetchcmd}" ]; then
 		fetch_list="curl wget-ssl libustream-openssl libustream-wolfssl libustream-mbedtls"
 		for fetch in ${fetch_list}; do
@@ -704,21 +863,21 @@ f_getdl() {
 	case "${ban_fetchcmd##*/}" in
 	"curl")
 		[ "${ban_fetchinsecure}" = "1" ] && insecure="--insecure"
-		ban_fetchparm="${ban_fetchparm:-"${insecure} --connect-timeout 20 --speed-time 20 --retry-delay 10 --retry $((ban_fetchretry - 1)) --retry-all-errors --fail --silent --globoff --show-error --location -o"}"
+		ban_fetchparm="${insecure} --connect-timeout 20 --speed-time 20 --retry-delay 10 --retry $((ban_fetchretry - 1)) --retry-connrefused --fail --silent --globoff --show-error --location -o"
 		ban_rdapparm="${insecure} --connect-timeout 5 --max-time 20 --fail --silent --globoff --show-error --location -o"
 		ban_etagparm="${insecure} --connect-timeout 5 --max-time 10 --fail --silent --globoff --location --head"
 		ban_geoparm="${insecure} --connect-timeout 5 --max-time 10 --fail --silent --globoff --show-error --location --data"
 		;;
 	"wget")
 		[ "${ban_fetchinsecure}" = "1" ] && insecure="--no-check-certificate"
-		ban_fetchparm="${ban_fetchparm:-"${insecure} --no-cache --no-cookies --timeout=20 --waitretry=10 --tries=${ban_fetchretry} --retry-connrefused -O"}"
+		ban_fetchparm="${insecure} --no-cache --no-cookies --timeout=20 --waitretry=10 --tries=${ban_fetchretry} --retry-connrefused -O"
 		ban_rdapparm="${insecure} --tries=1 --timeout=5 --no-verbose -O"
 		ban_etagparm="${insecure} --tries=1 --timeout=5 --spider --server-response"
 		ban_geoparm="${insecure} --tries=1 --timeout=5 --quiet -O- --post-data"
 		;;
 	"uclient-fetch")
 		[ "${ban_fetchinsecure}" = "1" ] && insecure="--no-check-certificate"
-		ban_fetchparm="${ban_fetchparm:-"${insecure} --timeout=20 -O"}"
+		ban_fetchparm="${insecure} --timeout=20 -O"
 		ban_rdapparm="${insecure} --timeout=5 -O"
 		ban_geoparm="${insecure} --timeout=5 --quiet -O- --post-data"
 		;;
@@ -980,6 +1139,10 @@ f_refresh() {
 		return 1
 	fi
 
+	# the log monitor caches the allowlist Sets, let it reload them
+	#
+	f_monrefresh
+
 	f_log "debug" "f_refresh ::: devices: ${ban_devup}, uplink: ${ban_uplink}"
 	return 0
 }
@@ -1136,12 +1299,38 @@ f_feedurl() {
 	esac
 }
 
+# remember hosts with network-level download failures (per run, shared between the parallel download jobs)
+#
+f_hoststat() {
+	local action="${1}" host="${2#*://}" fetch_rc="${3}"
+
+	host="${host%%/*}"
+	case "${action}" in
+	"check")
+		if [ -s "${ban_tmpdir}/banIP.hostfail" ] && "${ban_grepcmd}" -qxF "${host}" "${ban_tmpdir}/banIP.hostfail" 2>/dev/null; then
+			return 1
+		fi
+		return 0
+		;;
+	"fail")
+		case "${ban_fetchcmd##*/}:${fetch_rc}" in
+		"curl:6" | "curl:7" | "curl:28" | "wget:4" | "uclient-fetch:4")
+			printf '%s\n' "${host}" >>"${ban_tmpdir}/banIP.hostfail"
+			f_log "info" "host '${host}' is not reachable, skip further downloads from this host"
+			return 1
+			;;
+		esac
+		return 0
+		;;
+	esac
+}
+
 # handle etag http header
 #
 f_etag() {
 	local http_head http_code etag_id etag_cnt etag_match result out_rc="4" feed="${1}" feed_url="${2}" feed_suffix="${3}" feed_cnt="${4:-"1"}"
 
-	if [ -n "${ban_etagparm}" ]; then
+	if [ -n "${ban_etagparm}" ] && f_hoststat "check" "${feed_url}"; then
 
 		# ensure etag file exists
 		#
@@ -1150,13 +1339,19 @@ f_etag() {
 		# fetch http headers and extract http code and etag/last-modified header
 		#
 		http_head="$("${ban_fetchcmd}" ${ban_etagparm} "${feed_url}" 2>&1)"
-		http_code="$(printf '%s' "${http_head}" | "${ban_awkcmd}" 'tolower($0)~/^[[:space:]]*http\/[0123\.]+ /{code=$2} END{printf "%s",code}')"
+		http_code="$(printf '%s' "${http_head}" | "${ban_awkcmd}" 'tolower($0)~/^[[:space:]]*http\/[0123\.]+ /{sub(/\r$/,"");code=$2} END{printf "%s",code}')"
 		etag_id="$(printf '%s' "${http_head}" | "${ban_awkcmd}" 'tolower($0)~/^[[:space:]]*etag: /{gsub(/[\r"]/,"");id=$2} END{printf "%s",id}')"
 
 		# if etag header is not present, try to use last-modified header as fallback for change detection
 		#
 		if [ -z "${etag_id}" ]; then
 			etag_id="$(printf '%s' "${http_head}" | "${ban_awkcmd}" 'tolower($0)~/^[[:space:]]*last-modified: /{gsub(/[Ll]ast-[Mm]odified:|[[:space:]]|,|:/,"");lm=$1} END{printf "%s",lm}')"
+		fi
+
+		# a missing country/asn item (404) gets a placeholder id, so that it doesn't invalidate the whole combined feed on every reload
+		#
+		if [ -z "${etag_id}" ] && [ "${http_code}" = "404" ] && [ -n "${feed_suffix}" ]; then
+			etag_id="404"
 		fi
 
 		# acquire exclusive lock on etag file to serialize concurrent read-modify-write from parallel feeds
@@ -1178,7 +1373,7 @@ f_etag() {
 		etag_cnt="${result% *}"
 		etag_match="${result#* }"
 
-		if [ "${http_code}" = "200" ] && [ "${etag_cnt}" = "${feed_cnt}" ] && [ -n "${etag_id}" ] && [ "${etag_match}" = "0" ]; then
+		if { [ "${http_code}" = "200" ] || [ "${etag_id}" = "404" ]; } && [ "${etag_cnt}" = "${feed_cnt}" ] && [ -n "${etag_id}" ] && [ "${etag_match}" = "0" ]; then
 			out_rc="0"
 		elif [ -n "${etag_id}" ]; then
 
@@ -1443,7 +1638,7 @@ f_nftinit() {
 f_down() {
 	local log_inbound log_outbound start_ts end_ts tmp_raw tmp_load tmp_file split_file chain_json handles handle etag_rc etag_cnt nft_cnt nft_setcnt tmp_allow feed_name
 	local expr cnt_set cnt_dl restore_rc remote_rc allow_url feed_direction feed_policy feed_rc feed_comp feed_target feed_dport chain flag tmp_flush tmp_nft dedup_key dedup_file
-	local tmp_split tmp_proto tmp_port asn country feed="${1}" feed_ipv="${2}" feed_url="${3}" feed_rule="${4}" feed_chain="${5}" feed_flag="${6}"
+	local tmp_split tmp_proto tmp_port asn country url fetch_rc feed="${1}" feed_ipv="${2}" feed_url="${3}" feed_rule="${4}" feed_chain="${5}" feed_flag="${6}"
 
 	# get feed start timestamp and prepare temporary file names based on feed name and type
 	#
@@ -1814,23 +2009,40 @@ f_down() {
 		if [ "${feed%%.*}" = "country" ]; then
 			if [ "${ban_countrysplit}" = "0" ]; then
 				for country in ${ban_country}; do
-					if "${ban_fetchcmd}" ${ban_fetchparm} "${tmp_raw}" "$(f_feedurl "${feed_url}" "country" "${country}")" 2>>"${ban_errorlog}"; then
+					url="$(f_feedurl "${feed_url}" "country" "${country}")"
+					fetch_rc=""
+					if f_hoststat "check" "${url}"; then
+						"${ban_fetchcmd}" ${ban_fetchparm} "${tmp_raw}" "${url}" 2>>"${ban_errorlog}"
+						fetch_rc="${?}"
+					fi
+					if [ "${fetch_rc}" = "0" ]; then
 						if [ -s "${tmp_raw}" ]; then
 							"${ban_catcmd}" "${tmp_raw}" 2>>"${ban_errorlog}" >>"${tmp_load}"
 							feed_rc="${?}"
 						fi
+					elif [ -n "${fetch_rc}" ] && f_hoststat "fail" "${url}" "${fetch_rc}"; then
+						f_log "info" "download for feed '${feed}/${country}' failed, rc: ${fetch_rc}, skip this country"
 					else
-						f_log "info" "download for feed '${feed}/${country}' failed"
+						f_log "info" "download for feed '${feed}/${country}' failed, skip the remaining downloads of this feed"
+						feed_rc="4"
+						break
 					fi
 				done
 				: >"${tmp_raw}"
 			else
 				country="${feed%.*}"
 				country="${country#*.}"
-				if "${ban_fetchcmd}" ${ban_fetchparm} "${tmp_load}" "$(f_feedurl "${feed_url}" "country" "${country}")" 2>>"${ban_errorlog}"; then
-					feed_rc="${?}"
-				else
-					feed_rc="4"
+				url="$(f_feedurl "${feed_url}" "country" "${country}")"
+				feed_rc="4"
+				if f_hoststat "check" "${url}"; then
+					if "${ban_fetchcmd}" ${ban_fetchparm} "${tmp_load}" "${url}" 2>>"${ban_errorlog}"; then
+						feed_rc="0"
+					else
+						fetch_rc="${?}"
+						if f_hoststat "fail" "${url}" "${fetch_rc}"; then
+							f_log "info" "download for feed '${feed}' failed, rc: ${fetch_rc}"
+						fi
+					fi
 				fi
 			fi
 
@@ -1839,23 +2051,40 @@ f_down() {
 		elif [ "${feed%%.*}" = "asn" ]; then
 			if [ "${ban_asnsplit}" = "0" ]; then
 				for asn in ${ban_asn}; do
-					if "${ban_fetchcmd}" ${ban_fetchparm} "${tmp_raw}" "$(f_feedurl "${feed_url}" "asn" "${asn}")" 2>>"${ban_errorlog}"; then
+					url="$(f_feedurl "${feed_url}" "asn" "${asn}")"
+					fetch_rc=""
+					if f_hoststat "check" "${url}"; then
+						"${ban_fetchcmd}" ${ban_fetchparm} "${tmp_raw}" "${url}" 2>>"${ban_errorlog}"
+						fetch_rc="${?}"
+					fi
+					if [ "${fetch_rc}" = "0" ]; then
 						if [ -s "${tmp_raw}" ]; then
 							"${ban_catcmd}" "${tmp_raw}" 2>>"${ban_errorlog}" >>"${tmp_load}"
 							feed_rc="${?}"
 						fi
+					elif [ -n "${fetch_rc}" ] && f_hoststat "fail" "${url}" "${fetch_rc}"; then
+						f_log "info" "download for feed '${feed}/${asn}' failed, rc: ${fetch_rc}, skip this asn"
 					else
-						f_log "info" "download for feed '${feed}/${asn}' failed"
+						f_log "info" "download for feed '${feed}/${asn}' failed, skip the remaining downloads of this feed"
+						feed_rc="4"
+						break
 					fi
 				done
 				: >"${tmp_raw}"
 			else
 				asn="${feed%.*}"
 				asn="${asn#*.}"
-				if "${ban_fetchcmd}" ${ban_fetchparm} "${tmp_load}" "$(f_feedurl "${feed_url}" "asn" "${asn}")" 2>>"${ban_errorlog}"; then
-					feed_rc="${?}"
-				else
-					feed_rc="4"
+				url="$(f_feedurl "${feed_url}" "asn" "${asn}")"
+				feed_rc="4"
+				if f_hoststat "check" "${url}"; then
+					if "${ban_fetchcmd}" ${ban_fetchparm} "${tmp_load}" "${url}" 2>>"${ban_errorlog}"; then
+						feed_rc="0"
+					else
+						fetch_rc="${?}"
+						if f_hoststat "fail" "${url}" "${fetch_rc}"; then
+							f_log "info" "download for feed '${feed}' failed, rc: ${fetch_rc}"
+						fi
+					fi
 				fi
 			fi
 
@@ -2991,7 +3220,10 @@ f_mail() {
 	# send mail
 	#
 	ban_mailhead="From: ${ban_mailsender}\nTo: ${ban_mailreceiver}\nSubject: ${ban_mailtopic}\nReply-to: ${ban_mailsender}\nMime-Version: 1.0\nContent-Type: text/html;charset=utf-8\nContent-Disposition: inline\n\n"
-	printf '%b' "${ban_mailhead}${mail_text}" | "${ban_mailcmd}" --timeout=10 ${msmtp_debug} -a "${ban_mailprofile}" "${ban_mailreceiver}" >/dev/null 2>&1
+	{
+		printf '%b' "${ban_mailhead}"
+		printf '%s\n' "${mail_text}"
+	} | "${ban_mailcmd}" --timeout=10 ${msmtp_debug} -a "${ban_mailprofile}" -- "${ban_mailreceiver}" >/dev/null 2>&1
 
 	f_log "debug" "f_mail    ::: notification: ${ban_mailnotification}, template: ${ban_mailtemplate}, profile: ${ban_mailprofile}, receiver: ${ban_mailreceiver}, rc: ${?}"
 }
@@ -3005,27 +3237,20 @@ f_exit() {
 	fi
 }
 
-# log monitor
+# trigger a Set cache refresh of the log monitor (separate procd instance)
 #
-f_monitor() {
-	local nft_expiry ip proto rdap_log rdap_rc rdap_start rdap_end rdap_range rdap_regex rdap_country rdap_nic rdap_info log_type allow_v4 allow_v6 block_v4 block_v6
-	local file cache_ts date_stamp time_now time_elapsed cache_interval rdap_interval rdap_tsfile rdap_lock rdap_jobs
-	local rdap_ts block_cache block_cache_limit block_cache_cnt monitor_set rs us term_map term_rec term_pat term_cnt term_err term_rc
+f_monrefresh() {
+	local stamp
 
-	# intervals for periodic cache refresh and RDAP queries
-	#
-	cache_interval=300
-	rdap_interval=2
-	rdap_tsfile="${ban_rundir}/banIP_rdap_ts"
-	printf '%s' "0" >"${rdap_tsfile}"
+	read -r stamp _ <"/proc/uptime"
+	printf '%s\n' "${stamp}" 2>/dev/null >"${ban_monfile}"
+}
 
-	# determine the allowlist Set used by the monitor
-	#
-	if [ "${ban_allowlistonly}" = "1" ] && [ "${ban_monitorallowed}" = "1" ]; then
-		monitor_set="allowlist.local"
-	else
-		monitor_set="allowlist"
-	fi
+# prepare the log monitor instance (called by start_service of the init script),
+# returns 0 if the instance should be registered, otherwise an existing instance is removed
+#
+f_monprep() {
+	local log_type rs us term_map term_rec term_pat term_cnt term_err term_rc
 
 	# determine log reader type
 	#
@@ -3068,10 +3293,71 @@ f_monitor() {
 		done
 	fi
 
+	# the log monitor needs a valid log reader and at least one valid log term
+	#
+	if [ "${ban_enabled}" = "1" ] && [ -n "${log_type}" ] && [ -n "${ban_logterm}" ] && [ "${ban_loglimit}" != "0" ]; then
+		return 0
+	else
+		if [ "${ban_enabled}" = "1" ] && [ "${ban_loglimit}" != "0" ]; then
+			f_log "info" "no valid log reader or log terms, banIP log service not started"
+		fi
+		if "${ban_ubuscmd}" -S call service list '{"name":"banip"}' 2>/dev/null | "${ban_jsoncmd}" -ql1 -e '@.banip.instances["banip-monitor"]' >/dev/null; then
+			"${ban_ubuscmd}" -S call service delete '{"name":"banip","instance":"banip-monitor"}' >/dev/null 2>&1
+		fi
+		return 1
+	fi
+}
+
+# log monitor (sub-command 'monitor' of the service script, separate procd instance 'banip-monitor'),
+# the log terms are validated by f_monprep and passed via the instance environment
+#
+f_monitor() {
+	local nft_expiry ip proto rdap_log rdap_rc rdap_start rdap_end rdap_range rdap_regex rdap_country rdap_nic rdap_info log_type allow_v4 allow_v6 block_v4 block_v6
+	local file cache_ts date_stamp time_now time_elapsed cache_interval rdap_interval rdap_tsfile rdap_lock rdap_jobs
+	local rdap_ts block_cache block_cache_limit block_cache_cnt monitor_set mon_stamp cache_stamp pid
+
+	# intervals for periodic cache refresh and RDAP queries
+	#
+	cache_interval=300
+	rdap_interval=2
+	rdap_tsfile="${ban_rundir}/banIP_rdap_ts"
+	printf '%s' "0" >"${rdap_tsfile}"
+
+	# determine the allowlist Set used by the monitor
+	#
+	if [ "${ban_allowlistonly}" = "1" ] && [ "${ban_monitorallowed}" = "1" ]; then
+		monitor_set="allowlist.local"
+	else
+		monitor_set="allowlist"
+	fi
+
+	# determine log reader type
+	#
+	if [ -f "${ban_logreadfile}" ] && [ -x "${ban_logreadcmd}" ] && [ "${ban_logreadcmd##*/}" = "tail" ]; then
+		log_type="tail"
+	elif [ -x "${ban_logreadcmd}" ] && [ "${ban_logreadcmd##*/}" = "logread" ]; then
+		log_type="logread"
+	fi
+
+	# validated log terms (f_monprep)
+	#
+	ban_logterm="${ban_monterm}"
+	ban_logterm_map="${ban_montermmap}"
+
 	# start log monitoring
 	#
-	if [ -n "${log_type}" ] && [ -n "${ban_logterm}" ] && [ "${ban_loglimit}" != "0" ]; then
-		f_log "info" "start detached banIP log service (${ban_logreadcmd})"
+	if [ -n "${log_type}" ] && [ -n "${ban_logterm}" ]; then
+
+		# wait for the banIP Sets, they are set up by the banIP service run
+		#
+		while ! "${ban_nftcmd}" -t list chain inet banIP _reject >/dev/null 2>&1 || {
+			pid=""
+			read -r pid 2>/dev/null <"${ban_pidfile}"
+			[ -n "${pid}" ] && [ -d "/proc/${pid}" ]
+		}; do
+			sleep 1
+		done
+		f_log "info" "start banIP log service (${ban_logreadcmd})"
 
 		# determine nft timeout expression and cache interval
 		#
@@ -3109,8 +3395,10 @@ f_monitor() {
 		block_v4="$(nft_cache blocklist.v4)"
 		block_v6="$(nft_cache blocklist.v6)"
 
-		# initial cache timestamp and datestamp
+		# initial cache timestamps and datestamp
 		#
+		cache_stamp=""
+		read -r cache_stamp 2>/dev/null <"${ban_monfile}"
 		read -r cache_ts _ <"/proc/uptime"
 		cache_ts="${cache_ts%%.*}"
 		date_stamp="$(date "+%Y-%m-%d %H:%M:%S")"
@@ -3290,11 +3578,26 @@ f_monitor() {
 			BLOCK)
 				f_log "debug" "f_monitor ::: block request for IP '${ip}' (protocol: IP${proto})"
 
-				# periodic monitor cache refresh (only on BLOCK events to reduce /proc/uptime reads)
+				# refresh all caches after a banIP run or an uplink change (f_monrefresh),
+				# periodic refresh of the blocklist cache (only on BLOCK events to reduce /proc/uptime reads)
 				#
+				mon_stamp=""
+				read -r mon_stamp 2>/dev/null <"${ban_monfile}"
 				read -r time_now _ <"/proc/uptime"
 				time_now="${time_now%%.*}"
-				if [ "$((time_now - cache_ts))" -ge "${cache_interval}" ]; then
+				if [ "${mon_stamp}" != "${cache_stamp}" ]; then
+					allow_v4="$(nft_cache "${monitor_set}.v4")"
+					allow_v6="$(nft_cache "${monitor_set}.v6")"
+					block_v4="$(nft_cache blocklist.v4)"
+					block_v6="$(nft_cache blocklist.v6)"
+					date_stamp="$(date "+%Y-%m-%d %H:%M:%S")"
+					cache_stamp="${mon_stamp}"
+					cache_ts="${time_now}"
+					block_cache=""
+					block_cache_cnt="0"
+					"${ban_rmcmd}" -f "${ban_rdapfile}".*.done
+					f_log "debug" "f_monitor ::: refreshed all monitor caches at ${date_stamp}"
+				elif [ "$((time_now - cache_ts))" -ge "${cache_interval}" ]; then
 					block_v4="$(nft_cache blocklist.v4)"
 					block_v6="$(nft_cache blocklist.v6)"
 					date_stamp="$(date "+%Y-%m-%d %H:%M:%S")"
@@ -3443,7 +3746,69 @@ f_monitor() {
 										fi
 										;;
 									esac
+									# the range must contain the IP and is limited to one /24 (IPv4) resp. /48 (IPv6),
+									# larger ranges fall back to the /24 resp. /64 of the IP
+									#
 									if [ -n "${rdap_range}" ]; then
+										rdap_range="$(printf '%s %s %s %s\n' "${ip}" "${rdap_start}" "${rdap_end}" "${proto}" | "${ban_awkcmd}" '
+											function k4(a, o, i) {
+												if (split(a, o, ".") != 4) return ""
+												for (i = 1; i <= 4; i++) if (o[i] !~ /^[0-9]{1,3}$/ || o[i] > 255) return ""
+												return sprintf("%03d%03d%03d%03d", o[1], o[2], o[3], o[4])
+											}
+											function k6(a, h, n, i, l, r, nl, nr, L, R, out) {
+												a = tolower(a)
+												if (gsub(/::/, "&", a) > 1 || a ~ /:::/) return ""
+												if (index(a, "::")) {
+													l = substr(a, 1, index(a, "::") - 1)
+													r = substr(a, index(a, "::") + 2)
+													nl = (l == "") ? 0 : split(l, L, ":")
+													nr = (r == "") ? 0 : split(r, R, ":")
+													if (nl + nr > 7) return ""
+													n = 0
+													for (i = 1; i <= nl; i++) h[++n] = L[i]
+													for (i = 1; i <= 8 - nl - nr; i++) h[++n] = "0"
+													for (i = 1; i <= nr; i++) h[++n] = R[i]
+												} else if (split(a, h, ":") != 8) {
+													return ""
+												}
+												out = ""
+												for (i = 1; i <= 8; i++) {
+													if (h[i] !~ /^[0-9a-f]{1,4}$/) return ""
+													out = out sprintf("%4s", h[i])
+												}
+												gsub(/ /, "0", out)
+												return out
+											}
+											{
+												if ($4 == ".v4") {
+													ki = k4($1); ks = k4($2); ke = k4($3); pl = 9
+												} else {
+													ki = k6($1); ks = k6($2); ke = k6($3); pl = 12
+												}
+												if (ki == "" || ks == "" || ke == "" || ks > ke || ki < ks || ki > ke) exit
+												if (substr(ks, 1, pl) == substr(ke, 1, pl)) {
+													print $2 "-" $3
+												} else if ($4 == ".v4") {
+													split($1, o, ".")
+													print o[1] "." o[2] "." o[3] ".0/24"
+												} else {
+													n = 0
+													for (i = 0; i < 4; i++) {
+														g = substr(ki, i * 4 + 1, 4)
+														sub(/^0+/, "", g)
+														G[++n] = (g == "" ? "0" : g)
+													}
+													while (n > 0 && G[n] == "0") n--
+													for (i = 1; i <= n; i++) net = net G[i] ":"
+													print (n ? net ":/64" : "::/64")
+												}
+											}')"
+									fi
+									if [ -n "${rdap_range}" ]; then
+										case "${rdap_range}" in
+										*/*) rdap_info="${rdap_info:-"n/a"}, capped from '${rdap_start}-${rdap_end}'" ;;
+										esac
 										if "${ban_nftcmd}" add element inet banIP "blocklist${proto}" { ${rdap_range} ${nft_expiry} } >/dev/null 2>&1; then
 											f_log "info" "add IP range '${rdap_range}' (source: ${rdap_info:-"n/a"} ::: expiry: ${ban_nftexpiry:-"-"}) to blocklist${proto} set"
 										else
@@ -3477,11 +3842,8 @@ f_monitor() {
 			esac
 		done
 	else
-
-		# no valid log reader configuration, start detached no-op service to keep monitor option enabled
-		#
-		f_log "info" "start detached no-op banIP service"
-		sleep infinity
+		f_log "info" "no valid log reader or log terms, banIP log service not started"
+		return 1
 	fi
 }
 

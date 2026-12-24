@@ -8,20 +8,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Dirk Brenken <dev@brenken.org>
 
-import { popen, writefile, readfile, unlink, mkdir, error as fs_error } from 'fs';
+import { popen, writefile, readfile, mkdir, error as fs_error } from 'fs';
 import { openlog, syslog, LOG_PID, LOG_DAEMON, LOG_ERR, LOG_WARNING,
 	LOG_NOTICE, LOG_INFO, LOG_DEBUG } from 'log';
-import { load as cfg_load, parse as cfg_parse, MIN as cfg_min } from 'shunt.config';
+import { load as cfg_load, parse as cfg_parse } from 'shunt.config';
 import { compile as match_compile } from 'shunt.match';
 import { load as files_load, DIR as FILES_DIR } from 'shunt.list_file';
 import { PATH as LEARNED, fingerprints as learned_fps, save as learned_save,
 	load as learned_load } from 'shunt.learned';
 import { action_name, compile as nft_compile, flip as nft_flip, active as nft_active,
-	refresh, teardown,
+	inbound_fill, refresh, teardown,
 	addr_family, TABLE } from 'shunt.nft';
 import { compile as route_compile, state_ops as route_state_ops,
 	stale as route_stale, route_key, conf_dev } from 'shunt.route';
-import { open as rt_open, exec as rt_exec, describe as rt_describe } from 'shunt.rt';
+import { open as rt_open, exec as rt_exec, describe as rt_describe,
+	links as rt_links } from 'shunt.rt';
 import { open as snoop_open, observe, RECV_LEN } from 'shunt.snoop';
 import { names as poll_names, plan as poll_plan,
 	addresses as poll_addresses,
@@ -32,7 +33,6 @@ import { create as dedupe_create } from 'shunt.dedupe';
 import { TRACK, echo as track_echo, reply as track_reply, step as track_step,
 	targets as track_targets, open as track_open } from 'shunt.track';
 
-const RT_TABLES = '/etc/iproute2/rt_tables.d/shunt.conf';
 const TAG = 'shunt';
 
 let verbose = false;
@@ -99,13 +99,6 @@ function report(kind, issues) {
 		log('warn', sprintf('%s: %J', kind, i));
 }
 
-// The one remaining child process besides `nft -f -`: nft's own existence
-// check for the table. Not called `run` - that name is the daemon's own
-// entry point.
-function quiet(argv) {
-	return system([ '/bin/sh', '-c', 'exec "$0" "$@" 2>/dev/null', ...argv ]);
-}
-
 let rtnl_mod = null;
 
 // Routes and rules go over rtnetlink through ucode-mod-rtnl. Without the
@@ -135,8 +128,10 @@ function rt_quiet(ops) {
 		rt_exec(rt, op);
 }
 
+// Started from an argument array: no /bin/sh between the daemon and nft.
+// stderr stays inherited, so nft's own complaints still reach the log.
 function nft_pipe(batch, what) {
-	let fh = popen('nft -f -', 'w');
+	let fh = popen([ 'nft', '-f', '-' ], 'w');
 
 	if (!fh) {
 		log('err', sprintf('%s: cannot spawn nft: %s', what, fs_error()));
@@ -163,18 +158,39 @@ function mono() {
 	return clock(true)[0];
 }
 
-// shunt's table check
+// shunt's table check, once per poll cycle. `list tables` answers with the
+// names only and exits 0 whether the table is there or not, so there is no
+// error on stderr to hide and no shell needed to hide it - unlike `list table`,
+// which fails loudly on a missing one.
 function table_present() {
-	return quiet([ 'nft', '-t', 'list', 'table', ...split(TABLE, ' ') ]) == 0;
+	let fh = popen([ 'nft', 'list', 'tables', split(TABLE, ' ')[0] ], 'r');
+
+	if (!fh)
+		return false;
+
+	let out = fh.read('all') ?? '';
+
+	fh.close();
+
+	for (let l in split(out, '\n'))
+		if (trim(l) == `table ${TABLE}`)
+			return true;
+
+	return false;
 }
 
 // A write from snoop carries the TTL of the answer it was learned from; one
 // from poll carries none. Either way the element lives no longer than
-// entry_ttl and no shorter than its floor, so a zero TTL still gets a few
-// seconds of coverage and a week-long one does not pin a stale address.
+// entry_ttl and no shorter than LEARN_FLOOR, so a week-long TTL does not pin
+// a stale address and a short one - or the few seconds a resolver's cache
+// has left - does not drop an address a client still uses: browsers keep a
+// resolved address for a minute and more, whatever the TTL said, and open
+// new connections to it from their pool. An entry_ttl below the floor wins.
+const LEARN_FLOOR = 300;
+
 function queue_writes(st, writes, now) {
 	let max = st.state.cfg.global.entry_ttl;
-	let min = cfg_min.entry_ttl;
+	let min = (LEARN_FLOOR < max) ? LEARN_FLOOR : max;
 	let fresh = 0;
 
 	for (let w in writes) {
@@ -208,12 +224,47 @@ function queue_writes(st, writes, now) {
 			continue;
 		}
 
-		st.pending[`${w.set}/${w.addr}`] = w;
+		// An address snoop sees for the first time: the client that asked
+		// has likely opened its connection before the element is written,
+		// and that connection would keep the normal uplink for as long as
+		// it runs - see ct_flush(). Poll and the kept elements of a restart
+		// are left out: their addresses are not racing a client, and
+		// flushing them on every start would cut every running connection.
+		let key = `${w.set}/${w.addr}`;
+
+		if ((d == 'new' && w.snoop) || st.pending[key]?.flush)
+			w.flush = true;
+
+		st.pending[key] = w;
 		if (d == 'new')
 			fresh++;
 	}
 
 	return fresh;
+}
+
+// A client connects within milliseconds of the answer snoop learns from,
+// before the element is in its set, so that first connection gets no mark -
+// and a flow keeps the decision of its first packet for as long as it runs,
+// a video stream minutes on end. Once the element is written, the conntrack
+// entries of the address are deleted: OpenWrt's kernel takes an address
+// written to /proc/net/nf_conntrack for that (the patch banIP uses after a
+// ban). The next packet of the flow starts a new entry, which now takes the
+// policy; the uplink and the source address change under the connection, so
+// the server resets it and the client connects again, through the policy.
+// Connections of other clients to the same address are cut once as well and
+// come back on their own way. Without the patch the write fails quietly and
+// the first connection keeps the old path, as before.
+const CT_FLUSH = '/proc/net/nf_conntrack';
+
+function ct_flush(addrs) {
+	let n = 0;
+
+	for (let a in addrs)
+		if (writefile(CT_FLUSH, `${a}\n`) != null)
+			n++;
+
+	return n;
 }
 
 // Re-creates the table if it went away
@@ -251,20 +302,20 @@ function ensure_table(st) {
 	log('notice', sprintf('ruleset re-applied - %d learned address(es) queued to be written back',
 		length(keep)));
 
+	// The setup carries the inbound devices of its rendering; they may have
+	// changed since.
+	let b = inbound_fill(st.state.nft.inbound, st.state.resolved);
+
+	st.state.inbound_batch = b;
+	if (length(b))
+		nft_pipe(b, 'inbound');
+
 	return 'recreated';
 }
 
 function apply(state) {
 	if (!nft_pipe(state.nft.setup, 'setup'))
 		return false;
-
-	// Releases up to 0.4.2 kept a name for every table in this file, for
-	// `ip route show table <name>` with iproute2 installed. Nothing of shunt
-	// ever read it, BusyBox ip cannot, and it cost flash writes on every
-	// start and stop - so it is gone, and what an earlier release left
-	// behind is removed once.
-	if (readfile(RT_TABLES) != null)
-		unlink(RT_TABLES);
 
 	rt_quiet(state.route.del);
 
@@ -460,7 +511,7 @@ function build_state(silent) {
 	}
 
 	return { cfg, matcher, files, opts, nft: n, route: r, resolved: cfg.policies,
-		link, alive: {} };
+		link, alive: {}, inbound_batch: inbound_fill(n.inbound, cfg.policies) };
 }
 
 // nft -f reads the entire ruleset before resolving a single name, so on a box
@@ -500,10 +551,19 @@ function drain_writes(st) {
 	let cost = mono() - t0;
 
 	if (ok) {
-		for (let w in due)
+		let flush = {};
+
+		for (let w in due) {
 			st.cache.written(w.set, w.addr, slack);
+			if (w.flush)
+				flush[w.addr] = true;
+		}
 
 		debug(sprintf('%d element(s) written in %ds', length(due), cost));
+
+		if (length(flush))
+			debug(sprintf('conntrack flushed for %d of %d new address(es)',
+				ct_flush(keys(flush)), length(flush)));
 	}
 	else
 		switch (ensure_table(st)) {
@@ -546,19 +606,25 @@ function drain_writes(st) {
 	}
 }
 
-// Writes the queue now when it holds an address the sets have not seen. Only
-// at the floor interval - where it is above, a write costs seconds and the
-// timer is the throttle - and at most once per second, so a burst of new
-// answers on a busy segment is one nft run, not one per answer. A new
-// address that hits the limit goes out with one deferred run a second
-// later instead of waiting for the next tick.
+// Writes the queue now when it holds an address the sets have not seen,
+// whatever the interval: a new address is what a client is about to connect
+// to, and on a box where nft takes seconds the timer would let it wait for
+// up to a minute. These writes are spaced by what the last one cost, at
+// least a second, so a burst of new answers on a busy segment is one nft run,
+// not one per answer, and nft gets at most about half of the machine. A new
+// address that arrives inside the gap goes out with one deferred run at its
+// end instead of waiting for the next tick.
 function drain_fresh(st, fresh) {
-	if (!fresh || st.interval > WRITE_MIN)
+	if (!fresh)
 		return;
 
 	let now = mono();
+	let gap = int(st.interval / WRITE_FACTOR);
 
-	if (st.fresh_at != now) {
+	if (gap < 1)
+		gap = 1;
+
+	if (now - st.fresh_at >= gap) {
 		st.fresh_at = now;
 		drain_writes(st);
 		return;
@@ -568,7 +634,7 @@ function drain_fresh(st, fresh) {
 		return;
 
 	st.fresh_wait = true;
-	st.later(1000);
+	st.later((st.fresh_at + gap - now) * 1000);
 }
 
 // The route renderer needs the probe tables the nft renderer numbered.
@@ -780,12 +846,21 @@ function run() {
 			issues: f.issues };
 	}
 
-	function poll_cycle() {
-		if (!resolv || !length(targets))
-			return;
+	// resolv.query() blocks until every name is answered or timed out, two
+	// seconds and a retry for a name that does not resolve - measured: the
+	// observer's answers of those seconds reached their sets up to two
+	// seconds late. So the query runs in a child of its own, and only its
+	// result comes back to the loop. A cycle asked for while one is still
+	// running follows it, instead of running beside it - an ifup during the
+	// boot-time cycle must not be lost.
+	let poll_task = null, poll_again = false, poll_cycle;
 
-		let res = resolv.query(targets, { type: [ 'A', 'AAAA' ],
-			timeout: 2000, retries: 1 });
+	function poll_done(res) {
+		poll_task = null;
+
+		if (poll_again)
+			uloop.timer(0, () => poll_cycle());
+
 		if (!res) {
 			poll_retry = true;
 			log('warn', 'poll: query failed');
@@ -818,6 +893,29 @@ function run() {
 			targets), mono()));
 	}
 
+	poll_cycle = function() {
+		if (!resolv || !length(targets))
+			return;
+
+		if (poll_task && !poll_task.finished()) {
+			poll_again = true;
+			return;
+		}
+
+		poll_again = false;
+
+		// What the task function returns is what the callback gets, once.
+		poll_task = uloop.task(
+			() => ({ res: resolv.query(targets,
+				{ type: [ 'A', 'AAAA' ], timeout: 2000, retries: 1 }) }),
+			(out) => poll_done(out?.res));
+
+		if (!poll_task) {
+			poll_retry = true;
+			log('warn', 'poll: cannot start the query');
+		}
+	};
+
 	// The cache is pruned here and not at the tail of poll_cycle():
 	// poll_cycle() returns early without resolv, without pollable names
 	// and on a failed query, while snoop keeps feeding queue_writes() in
@@ -846,79 +944,115 @@ function run() {
 			length(kept.writes), kept.dropped));
 	}
 
-	poll_cycle();
+	// The first cycle runs from the loop: the query runs in a task, which
+	// needs the loop up. A pending timer keeps itself alive.
+	uloop.timer(0, () => poll_cycle());
 	uloop.interval(state.cfg.global.poll_interval * 1000, tick);
 
 	if (resolv && length(targets))
 		log('info', sprintf('poll: %d name(s) every %ds', length(targets),
 			state.cfg.global.poll_interval));
 
+	let pending = null, ifup_seen = false;
+
+	function rebuild_routes() {
+		pending = null;
+
+		let resolved = netifd_resolve(state.cfg.policies, netifd_dump());
+		let r = route_compile(resolved, state.nft.marks, route_opts(state));
+
+		report('route', r.issues);
+
+		// A policy device may have just appeared - the boot-time case a
+		// static sysctl.d file misses, since /proc/<dev> did not exist
+		// yet. Re-apply so it is loose from the moment it comes up, then
+		// re-check: with manage on the check reads the value just set
+		// and stays silent, without it this is the moment to warn.
+		if (state.cfg.global.rp_filter_manage)
+			rp_filter_apply(resolved);
+
+		check_rp_filter(resolved);
+
+		state.resolved = resolved;
+		state.link = link_state(resolved);
+
+		// An interface may have come up with its device only now.
+		let ib = inbound_fill(state.nft.inbound, resolved);
+
+		if (length(ib) && ib != state.inbound_batch) {
+			state.inbound_batch = ib;
+			if (!nft_pipe(ib, 'inbound'))
+				ensure_table(wq);
+		}
+
+		// The mark chains follow the new link state now; the routes are
+		// rendered below as a whole, with the new state in them.
+		apply_dead(state, wq, false);
+		r = route_compile(resolved, state.nft.marks, route_opts(state));
+
+		// Applied on top of what is there, not after taking it out: a
+		// rule that exists answers EEXIST, a route is replaced in place.
+		// Only what the new rendering no longer has is removed, and
+		// that after the new one is in - see stale() in route.uc.
+		let rt = rtnl(), failed = {};
+
+		for (let op in r.add) {
+			let why = rt ? rt_exec(rt, op) : 'ucode-mod-rtnl missing';
+
+			if (why != null && op.cmd == 'newroute')
+				failed[route_key(op.msg)] = true;
+		}
+
+		rt_quiet(route_stale(state.route.add, r.add, failed));
+
+		state.route = r;
+
+		for (let h in (stats.track ?? []))
+			for (let p in resolved)
+				for (let mb in (p.members ?? []))
+					if (mb.name == h.name && mb.dev != h.dev) {
+						h.rebind = true;
+						h.dev = mb.dev;
+					}
+
+		// After the routes, so a policy name resolved over the new
+		// uplink is written into a table that already routes it.
+		if (ifup_seen && poll_retry) {
+			log('info', 'poll: names without address after ifup - polling again');
+			poll_cycle();
+		}
+
+		ifup_seen = false;
+	}
+
+	function schedule_rebuild() {
+		if (pending)
+			pending.set(500);
+		else
+			pending = uloop.timer(500, rebuild_routes);
+	}
+
+	// Devices netifd does not manage - a tunnel from wg-quick or a script
+	// of one's own - raise no interface event, but the kernel reports
+	// every link that appears, changes or goes away. One of the policy
+	// devices doing so rebuilds the routes as an ifup does, instead of
+	// leaving it to the keeper.
+	let links = rt_links((ifname) => {
+		for (let p in state.resolved)
+			for (let mb in (p.members ?? []))
+				if (mb.dev == ifname || mb.name == ifname) {
+					debug(sprintf('link %s changed - rebuilding routes', ifname));
+					schedule_rebuild();
+					return;
+				}
+	});
+
+	if (!links)
+		log('warn', 'rtnetlink link events unavailable - devices outside netifd are picked up by the keeper only');
+
 	let c = ubus();
 
 	if (c) {
-		let pending = null, ifup_seen = false;
-
-		function rebuild_routes() {
-			pending = null;
-
-			let resolved = netifd_resolve(state.cfg.policies, netifd_dump());
-			let r = route_compile(resolved, state.nft.marks, route_opts(state));
-
-			report('route', r.issues);
-
-			// A policy device may have just appeared - the boot-time case a
-			// static sysctl.d file misses, since /proc/<dev> did not exist
-			// yet. Re-apply so it is loose from the moment it comes up, then
-			// re-check: with manage on the check reads the value just set
-			// and stays silent, without it this is the moment to warn.
-			if (state.cfg.global.rp_filter_manage)
-				rp_filter_apply(resolved);
-
-			check_rp_filter(resolved);
-
-			state.resolved = resolved;
-			state.link = link_state(resolved);
-
-			// The mark chains follow the new link state now; the routes are
-			// rendered below as a whole, with the new state in them.
-			apply_dead(state, wq, false);
-			r = route_compile(resolved, state.nft.marks, route_opts(state));
-
-			// Applied on top of what is there, not after taking it out: a
-			// rule that exists answers EEXIST, a route is replaced in place.
-			// Only what the new rendering no longer has is removed, and
-			// that after the new one is in - see stale() in route.uc.
-			let rt = rtnl(), failed = {};
-
-			for (let op in r.add) {
-				let why = rt ? rt_exec(rt, op) : 'ucode-mod-rtnl missing';
-
-				if (why != null && op.cmd == 'newroute')
-					failed[route_key(op.msg)] = true;
-			}
-
-			rt_quiet(route_stale(state.route.add, r.add, failed));
-
-			state.route = r;
-
-			for (let h in (stats.track ?? []))
-				for (let p in resolved)
-					for (let mb in (p.members ?? []))
-						if (mb.name == h.name && mb.dev != h.dev) {
-							h.rebind = true;
-							h.dev = mb.dev;
-						}
-
-			// After the routes, so a policy name resolved over the new
-			// uplink is written into a table that already routes it.
-			if (ifup_seen && poll_retry) {
-				log('info', 'poll: names without address after ifup - polling again');
-				poll_cycle();
-			}
-
-			ifup_seen = false;
-		}
-
 		c.listener('network.interface', (type, msg) => {
 			if (msg?.action != 'ifup' && msg?.action != 'ifdown')
 				return;
@@ -929,10 +1063,7 @@ function run() {
 			if (msg.action == 'ifup')
 				ifup_seen = true;
 
-			if (pending)
-				pending.set(500);
-			else
-				pending = uloop.timer(500, rebuild_routes);
+			schedule_rebuild();
 		});
 
 		function track_status() {
@@ -954,7 +1085,7 @@ function run() {
 			let names = [];
 
 			for (let m in state.nft.marks)
-				if (!m.member)
+				if (!m.member && !m.inbound)
 					push(names, m.name);
 
 			return {
@@ -990,9 +1121,11 @@ function run() {
 			}
 		}
 
+		// LuCI calls refresh directly, and uhttpd adds the session id to
+		// every call: an argument that is not declared fails the call.
 		let obj = c.publish('shunt', {
 			status: { call: () => status_reply() },
-			refresh: { call: () => refresh_reply() }
+			refresh: { args: { ubus_rpc_session: '' }, call: () => refresh_reply() }
 		});
 
 		if (!obj)
@@ -1049,13 +1182,14 @@ function run() {
 					let writes = [];
 					for (let policy in v.policies) {
 						for (let a in v.a)
-							push(writes, { set: `d4_${policy}`, addr: a, ttl: v.ttl });
+							push(writes, { set: `d4_${policy}`, addr: a, ttl: v.ttl, snoop: true });
 						for (let a in v.aaaa)
-							push(writes, { set: `d6_${policy}`, addr: a, ttl: v.ttl });
+							push(writes, { set: `d6_${policy}`, addr: a, ttl: v.ttl, snoop: true });
 					}
 
-					debug(sprintf('snoop: %s -> %s (%d addr)',
-						v.qname, join(', ', v.policies), length(writes)));
+					debug(sprintf('snoop: %s%s -> %s (%d addr)',
+						v.qname, v.via ? ` via ${v.via}` : '',
+						join(', ', v.policies), length(writes)));
 					fresh += queue_writes(wq, writes, mono());
 				}
 
@@ -1261,12 +1395,15 @@ function check() {
 	let many = {};
 
 	for (let m in state.nft.marks)
-		if (m.member > 0)
+		if (m.member > 0 && !m.inbound)
 			many[m.name] = true;
 
 	for (let m in state.nft.marks)
 		if (m.action == 'bypass')
 			printf('  %-16s bypass\n', m.name);
+		else if (m.inbound)
+			printf('  %-16s mark 0x%08x  table %d  pref %d  inbound %s\n',
+				m.name, m.mark, m.rt_table, m.rt_prio, m.iface);
 		else if (m.action == 'tproxy')
 			printf('  %-16s mark 0x%08x  table %d  pref %d  tproxy :%d\n',
 				m.name, m.mark, m.rt_table, m.rt_prio, m.port);
